@@ -358,6 +358,8 @@ type axiTimeoutOpts struct {
 	respondScope func(context.Context, json.RawMessage) (interface{}, error)
 	// refuseLineage, when set, serves the daemon's authored-lineage refusal.
 	refuseLineage func(context.Context, json.RawMessage) (interface{}, error)
+	// validateAuthored, when set, serves the daemon's authored admission.
+	validateAuthored func(context.Context, json.RawMessage) (interface{}, error)
 }
 
 type axiTimeoutFixture struct {
@@ -496,6 +498,9 @@ func newAxiTimeoutFixture(t *testing.T, opts axiTimeoutOpts) *axiTimeoutFixture 
 	}
 	if opts.refuseLineage != nil {
 		srv.Handle(ipc.MethodRefuseUnlinkedValidation, opts.refuseLineage)
+	}
+	if opts.validateAuthored != nil {
+		srv.Handle(ipc.MethodValidateAuthored, opts.validateAuthored)
 	}
 	if opts.answer != nil {
 		srv.Handle(ipc.MethodAnswerReview, func(context.Context, json.RawMessage) (interface{}, error) {
