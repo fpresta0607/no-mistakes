@@ -1387,7 +1387,7 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				return run, false, nil
 			}
 			if pipeline.HasForgeUnavailable(gate.FindingsJSON) {
-				fmt.Fprintf(progress, "%s: the forge is unavailable, so the pull request was not published; --yes leaves this gate awaiting an explicit fix (retry) or abort\n", gate.Name)
+				fmt.Fprintf(progress, "%s: the forge is unavailable, so the pull request was not published; --yes leaves this gate awaiting an explicit response: fix (retry) or abort\n", gate.Name)
 				return run, false, nil
 			}
 			gateKey := gate.Name + "\x00" + gate.Status

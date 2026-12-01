@@ -35,6 +35,7 @@ func TestModel_Yolo_RefusalGatesSendNoAutomaticResponse(t *testing.T) {
 		{types.StepReview, pipeline.RepairBudgetOutcome(&pipeline.RepairBudgetCutError{Cut: errors.New("agent fix reached its invocation budget")}).Findings},
 		{types.StepReview, `{"findings":[{"id":"agent-safety-refusal","severity":"error","description":"Native safety refusal","action":"ask-user"}]}`},
 		{types.StepReview, `{"findings":[{"id":"review-fix-rounds-exhausted","severity":"warning","action":"ask-user","description":"Review used 1/1 fix rounds"}]}`},
+		{types.StepPR, pipeline.ForgeUnavailableOutcome(errors.New("gh pr create: GraphQL: Something went wrong")).Findings},
 	} {
 		for _, status := range []types.StepStatus{types.StepStatusAwaitingApproval, types.StepStatusFixReview} {
 			t.Run(string(refusal.step)+"/"+string(status), func(t *testing.T) {
