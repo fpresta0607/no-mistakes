@@ -1,7 +1,7 @@
 package steps
 
 import (
-	"errors"
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,13 +10,16 @@ import (
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/config"
-	"github.com/kunchenguid/no-mistakes/internal/scm"
+	"github.com/kunchenguid/no-mistakes/internal/db"
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
 const (
-	ghDNSFailure   = "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com"
-	ghResetFailure = `Post "https://api.github.com/graphql": read tcp 10.0.0.2:50000->140.82.112.6:443: read: connection reset by peer`
+	ghDNSFailure     = "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com"
+	ghResetFailure   = `Post "https://api.github.com/graphql": read tcp 10.0.0.2:50000->140.82.112.6:443: read: connection reset by peer`
+	ghGraphQLFailure = "GraphQL: Something went wrong while executing your query. Please include `ABCD:1234:5678` when reporting this issue."
 )
 
 var testPRCreateRetryDelays = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
@@ -105,7 +108,10 @@ func TestPRStep_ConnectionErrorOnFirstCreateStillReachesCI(t *testing.T) {
 	}
 }
 
-func TestPRStep_ConnectionErrorRetriesAreBounded(t *testing.T) {
+// Once the step's own retries are spent the run parks on a notice instead of
+// failing: its head is already pushed and nothing about the change failed
+// (issue #424).
+func TestPRStep_ConnectionErrorRetriesAreBoundedThenPark(t *testing.T) {
 	t.Parallel()
 	// Arrange
 	_, _, run, _, dir, _, env := setupCIGateReconcileTest(t)
@@ -115,14 +121,127 @@ func TestPRStep_ConnectionErrorRetriesAreBounded(t *testing.T) {
 	sctx.Env = env
 
 	// Act
-	_, err := (&PRStep{createRetryDelays: testPRCreateRetryDelays}).Execute(sctx)
+	outcome, err := (&PRStep{createRetryDelays: testPRCreateRetryDelays}).Execute(sctx)
 
 	// Assert
-	if !errors.Is(err, scm.ErrConnection) || !strings.Contains(err.Error(), "error connecting to api.github.com") {
-		t.Fatalf("Execute() error = %v, want gh's connection error", err)
+	if err != nil {
+		t.Fatalf("Execute() error = %v, want a park", err)
+	}
+	if outcome == nil || !outcome.NeedsApproval || !pipeline.HasForgeUnavailable(outcome.Findings) || !strings.Contains(outcome.Findings, "error connecting to api.github.com") {
+		t.Fatalf("Execute() outcome = %+v, want an approval park on pr-forge-unavailable naming gh's error", outcome)
 	}
 	if got, want := readPRCreateCount(t, countPath), len(testPRCreateRetryDelays)+1; got != want {
 		t.Fatalf("gh pr create ran %d times, want %d", got, want)
+	}
+}
+
+// A forge outage that outlasts the step's retries parks the PR step on a
+// notice, and fix runs only that step again on the unchanged pushed head: the
+// run's push binding is untouched and it goes on to CI (issue #424).
+func TestPRStep_ForgeOutageAfterPushParksAndFixCreatesThePRAndReachesCI(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	database, p, run, repo, dir, statePath, env := setupCIGateReconcileTest(t)
+	if err := database.UpdateRunPushBinding(run.ID, db.PushBinding{HeadSHA: run.HeadSHA, TargetKind: "upstream", TargetFingerprint: "fingerprint", Ref: "refs/heads/feature"}); err != nil {
+		t.Fatal(err)
+	}
+	env, countPath := prCreateFailureEnv(t, env, len(testPRCreateRetryDelays)+1, ghGraphQLFailure, false)
+	prParked := make(chan struct{}, 1)
+	ciParked := make(chan struct{}, 1)
+	emit := func(event ipc.Event) {
+		if event.Type != ipc.EventStepCompleted || event.StepName == nil || event.Status == nil || *event.Status != string(types.StepStatusAwaitingApproval) {
+			return
+		}
+		parked := ciParked
+		if *event.StepName == types.StepPR {
+			parked = prParked
+		}
+		select {
+		case parked <- struct{}{}:
+		default:
+		}
+	}
+	exec := pipeline.NewExecutor(database, p, &config.Config{Agent: types.AgentClaude, CITimeout: 80 * time.Millisecond}, &mockAgent{name: "test"}, []pipeline.Step{
+		reconcileEnvStep{step: &PRStep{createRetryDelays: testPRCreateRetryDelays}, env: env},
+		reconcileEnvStep{step: &CIStep{pollIntervalOverride: 10 * time.Millisecond}, env: env},
+	}, emit)
+	exec.SetGateReconcileTimings(20*time.Millisecond, 5*time.Second)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- exec.Execute(ctx, run, repo, dir)
+	}()
+	t.Cleanup(func() {
+		cancel(pipeline.ErrDaemonShutdown)
+		<-finished
+	})
+
+	// Act
+	select {
+	case <-prParked:
+	case err := <-done:
+		t.Fatalf("PR step did not park: Execute() returned %v", err)
+	}
+	parkedSteps, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parkedFindings string
+	for _, step := range parkedSteps {
+		if step.StepName == types.StepPR && step.FindingsJSON != nil {
+			parkedFindings = *step.FindingsJSON
+		}
+	}
+	approveErr := exec.Respond(types.StepPR, types.ActionApprove, nil)
+	if err := exec.Respond(types.StepPR, types.ActionFix, []string{types.FindingIDPRForgeUnavailable}); err != nil {
+		t.Fatalf("Respond(fix) error = %v", err)
+	}
+	select {
+	case <-ciParked:
+	case err := <-done:
+		t.Fatalf("CI step did not park after the fix: Execute() returned %v", err)
+	}
+	if err := os.WriteFile(statePath, []byte("MERGED\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	executeErr := <-done
+
+	// Assert
+	if !pipeline.HasForgeUnavailable(parkedFindings) {
+		t.Fatalf("parked PR findings = %q, want pr-forge-unavailable", parkedFindings)
+	}
+	if approveErr == nil {
+		t.Fatal("Respond(approve) error = nil, want a refusal of approval over a forge outage")
+	}
+	if executeErr != nil {
+		t.Fatalf("Execute() error = %v", executeErr)
+	}
+	if got, want := readPRCreateCount(t, countPath), len(testPRCreateRetryDelays)+2; got != want {
+		t.Fatalf("gh pr create ran %d times, want %d", got, want)
+	}
+	persisted, err := database.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != types.RunCompleted || persisted.PRURL == nil || *persisted.PRURL != "https://github.com/test/repo/pull/42" {
+		t.Fatalf("run status=%s PR=%v, want completed with pull/42", persisted.Status, deref(persisted.PRURL))
+	}
+	if persisted.HeadSHA != run.HeadSHA {
+		t.Fatalf("run head = %s, want unchanged %s", persisted.HeadSHA, run.HeadSHA)
+	}
+	if persisted.PushGeneration == nil || *persisted.PushGeneration != 1 || persisted.LastPushedSHA == nil || *persisted.LastPushedSHA != run.HeadSHA {
+		t.Fatalf("push binding generation=%v last pushed=%v, want the one recorded push of %s", persisted.PushGeneration, deref(persisted.LastPushedSHA), run.HeadSHA)
+	}
+	steps, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range steps {
+		if (step.StepName == types.StepPR || step.StepName == types.StepCI) && step.Status != types.StepStatusCompleted {
+			t.Fatalf("step %s is %s, want completed", step.StepName, step.Status)
+		}
 	}
 }
 

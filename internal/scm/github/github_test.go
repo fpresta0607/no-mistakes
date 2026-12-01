@@ -988,6 +988,8 @@ func TestPRCallsMarkOnlyNetworkFailuresAsConnectionErrors(t *testing.T) {
 		{name: "connection refused", stderr: `Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: connect: connection refused`, wantConnection: true},
 		{name: "dial timeout", stderr: `Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: i/o timeout`, wantConnection: true},
 		{name: "tls handshake timeout", stderr: `Post "https://api.github.com/graphql": net/http: TLS handshake timeout`, wantConnection: true},
+		{name: "graphql server error", stderr: "GraphQL: Something went wrong while executing your query. Please include `ABCD:1234:5678` when reporting this issue.", wantConnection: true},
+		{name: "bad gateway", stderr: "HTTP 502: Bad Gateway (https://api.github.com/graphql)", wantConnection: true},
 		{name: "validation failure", stderr: "pull request create failed: GraphQL: Head sha can't be blank (createPullRequest)"},
 		{name: "authentication failure", stderr: "HTTP 401: Bad credentials (https://api.github.com/graphql)"},
 	} {

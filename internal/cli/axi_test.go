@@ -420,6 +420,22 @@ func TestGateHelpForARepairCutNeverOffersApproval(t *testing.T) {
 	}
 }
 
+func TestGateHelpForAForgeOutageOffersOnlyFixAndAbort(t *testing.T) {
+	outcome := pipeline.ForgeUnavailableOutcome(errors.New("GraphQL: Something went wrong"))
+	gate := stepView{Name: "pr", Status: "awaiting_approval", FindingsJSON: outcome.Findings}
+
+	out := axiDoc(gateFieldsForRun(gate, "run-7")...)
+
+	for _, want := range []string{"--action fix --findings " + types.FindingIDPRForgeUnavailable, "Approve is rejected", "Do not skip this step", "`no-mistakes axi abort --run run-7`"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("gate help missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "--action approve") || strings.Contains(out, "--action skip") {
+		t.Errorf("gate help offers a response the executor refuses or that ends the run with no pull request:\n%s", out)
+	}
+}
+
 func TestGateHelpForProtectedPathRefusalWithExhaustedReviewBudget(t *testing.T) {
 	protected, err := types.ParseFindingsJSON(pipeline.ProtectedPathOutcome(&pipeline.ProtectedPathError{Path: "package.lock", Rule: "*.lock"}).Findings)
 	if err != nil {

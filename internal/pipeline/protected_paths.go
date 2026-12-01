@@ -21,7 +21,7 @@ const ReviewQuestionsUnreadableFindingID = "review-questions-unreadable"
 // IsReservedFindingID reports whether an ID carries pipeline-owned semantics.
 func IsReservedFindingID(id string) bool {
 	switch id {
-	case protectedPathFindingID, types.FindingIDTestAgentTimeout, types.FindingIDTestAgentLeftWork, types.FindingIDTestAgentUnvalidatedWork, ReviewQuestionsUnreadableFindingID, types.FindingIDReviewFixRoundsExhausted, types.FindingIDRepairAgentBudget:
+	case protectedPathFindingID, types.FindingIDTestAgentTimeout, types.FindingIDTestAgentLeftWork, types.FindingIDTestAgentUnvalidatedWork, ReviewQuestionsUnreadableFindingID, types.FindingIDReviewFixRoundsExhausted, types.FindingIDRepairAgentBudget, types.FindingIDPRForgeUnavailable:
 		return true
 	default:
 		return false
@@ -114,6 +114,8 @@ func approvalRefusal(step types.StepName, findingsJSON string) string {
 		return fmt.Sprintf("cannot approve %s: a repair was cut at its agent budget, so this round checked nothing and approval would publish what it left; inspect it as the findings describe, then use fix to check it, or abort", step)
 	case HasUnvalidatedWorkRefusal(findingsJSON):
 		return fmt.Sprintf("cannot approve %s: the run worktree holds work no Test turn validated and approval would publish it; inspect it as the findings describe, then use fix to validate it, or abort", step)
+	case HasForgeUnavailable(findingsJSON):
+		return fmt.Sprintf("cannot approve %s: the pull request was not published because the forge is unavailable, and approval would continue the run with no pull request; use fix to run %s again on the unchanged pushed head once the forge answers, or abort", step, step)
 	}
 	return ""
 }

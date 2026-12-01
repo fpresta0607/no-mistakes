@@ -28,8 +28,12 @@ func (s reconcileEnvStep) Execute(ctx *pipeline.StepContext) (*pipeline.StepOutc
 	return s.step.Execute(ctx)
 }
 func (s reconcileEnvStep) ReconcileApprovalGate(ctx *pipeline.StepContext) (bool, error) {
+	reconciler, ok := s.step.(pipeline.ApprovalGateReconciler)
+	if !ok {
+		return false, nil
+	}
 	ctx.Env = s.env
-	return s.step.(pipeline.ApprovalGateReconciler).ReconcileApprovalGate(ctx)
+	return reconciler.ReconcileApprovalGate(ctx)
 }
 
 func TestCIGateReconciliationClearsActiveRunAfterPRBecomesTerminal(t *testing.T) {

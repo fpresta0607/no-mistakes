@@ -264,21 +264,31 @@ func stdoutOnly(cmd *exec.Cmd) (out []byte, detail string, err error) {
 	return out, detail, err
 }
 
-// ghConnectionFailures are what gh prints when a request never got its answer.
-// gh reports a DNS failure as "error connecting to <host>" followed by "check
-// your internet connection or https://githubstatus.com", and passes Go's
-// transport errors through verbatim. gh exits 1 for these as for any other
-// failure, so its message is the only signal (issue #291).
+// ghConnectionFailures are what gh prints when a request never got its answer,
+// or when GitHub answered with a server-side failure it cannot serve the call
+// through. gh reports a DNS failure as "error connecting to <host>" followed by
+// "check your internet connection or https://githubstatus.com", and passes Go's
+// transport errors and GitHub's own error messages through verbatim. gh exits 1
+// for these as for any other failure, so its message is the only signal (issues
+// #291 and #424).
 var ghConnectionFailures = []string{
 	"error connecting to ",
 	"connection reset by peer",
 	"connection refused",
 	"i/o timeout",
 	"TLS handshake timeout",
+	"GraphQL: Something went wrong",
+	"HTTP 502",
+	"HTTP 503",
+	"HTTP 504",
+	"502 Bad Gateway",
+	"503 Service Unavailable",
+	"504 Gateway Timeout",
 }
 
 // ghFailure is a failed gh call's error, marked scm.ErrConnection when gh
-// reports that the request never got its answer.
+// reports that the request never got its answer or that the forge answered
+// with a server-side failure (issue #424).
 func ghFailure(label, detail string, err error) error {
 	for _, marker := range ghConnectionFailures {
 		if strings.Contains(detail, marker) {
