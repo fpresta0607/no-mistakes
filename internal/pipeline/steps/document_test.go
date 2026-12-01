@@ -60,6 +60,70 @@ func TestDocumentStep_AgentManaged_FixesAndCommitsWithoutApproval(t *testing.T) 
 	}
 }
 
+// A Document pass still producing output when agent_timeout expires keeps
+// working even with agent_working_timeout unset (#365): the combined
+// documentation and lint pass grows with the change, so a fixed silent budget
+// used to cut a busy turn and fail a run whose Review and Test had passed.
+func TestDocumentStep_StreamingAgentOutlivesTheSilentBudgetWithoutAConfiguredCap(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	gitCmd(t, dir, "checkout", "--detach", headSHA)
+	const stall = 80 * time.Millisecond
+	ag := &mockAgent{
+		name: "busy-housekeeping-agent",
+		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
+			done := time.NewTimer(2 * stall)
+			defer done.Stop()
+			tick := time.NewTicker(5 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-done.C:
+					return &agent.Result{Output: json.RawMessage(`{"findings":[],"summary":""}`)}, nil
+				case <-tick.C:
+					opts.OnChunk("linting\n")
+				}
+			}
+		},
+	}
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.Config.AgentTimeout = stall
+	sctx.Config.AgentWorkingTimeout = 0
+
+	outcome, err := (&DocumentStep{}).Execute(sctx)
+	if err != nil {
+		t.Fatalf("working Document agent cut at the silent budget: %v", err)
+	}
+	if outcome == nil || outcome.NeedsApproval {
+		t.Fatalf("outcome = %#v, want a completed Document pass", outcome)
+	}
+}
+
+// The Document pass's default still-working cap applies only while the
+// operator has set none.
+func TestDocumentAgentWorkingTimeout(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		cfg  *config.Config
+		want time.Duration
+	}{
+		{name: "unset uses the document default", cfg: &config.Config{AgentTimeout: config.DefaultAgentTimeout}, want: config.DefaultDocumentAgentWorkingTimeout},
+		{name: "configured cap wins", cfg: &config.Config{AgentTimeout: config.DefaultAgentTimeout, AgentWorkingTimeout: 3 * time.Hour}, want: 3 * time.Hour},
+		{name: "nil config uses the document default", cfg: nil, want: config.DefaultDocumentAgentWorkingTimeout},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := documentAgentWorkingTimeout(tc.cfg); got != tc.want {
+				t.Fatalf("documentAgentWorkingTimeout() = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // The documentation commit holds what its own turn wrote, never an untracked
 // file an earlier step left in the worktree (#1316): before, its catch-all
 // staging carried a Test turn's leftovers into "no-mistakes(document)" commits.

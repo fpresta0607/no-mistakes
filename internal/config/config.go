@@ -44,10 +44,16 @@ const (
 	// DefaultAgentTimeout is the silent-kill budget for one pipeline agent
 	// invocation that does not install a more specific deadline, so a silent
 	// agent cannot leave a run active forever. A still-working invocation
-	// continues past it only when the matching working timeout is set.
+	// continues past it only up to the matching working timeout, which only
+	// Document has by default.
 	// Review and Test keep their own knobs; this is the default-by-construction
 	// budget for every other step.
 	DefaultAgentTimeout = 30 * time.Minute
+	// DefaultDocumentAgentWorkingTimeout is the Document pass's still-working
+	// cap while agent_working_timeout is unset. That pass also carries the
+	// agent-driven lint duty, so its work grows with the change, and a turn
+	// still producing output at agent_timeout must not be cut there (#365).
+	DefaultDocumentAgentWorkingTimeout = time.Hour
 	// DefaultReviewAgentTimeout is the stall budget for one review or
 	// review-fix invocation. Every later invocation derives a fresh budget, so
 	// a stalled agent is bounded without charging the next turn.
@@ -1741,7 +1747,7 @@ step_quiet_warning: "10m"
 # Silent-kill budget for one pipeline agent invocation that does not install a
 # more specific deadline (document, lint, rebase, PR, CI-fix, and auto-fix).
 # A turn with no output and no live child stops here. A still-working turn
-# continues past it only when agent_working_timeout is set.
+# continues past it only up to agent_working_timeout (unset except for Document).
 agent_timeout: "30m"
 
 # Additional attempts for an agent-crashed validation step (0-3, opt-in).
@@ -1754,7 +1760,8 @@ agent_crash_retries: 0
 # max_concurrent_runs: 1
 
 # Optional cap for a turn that is still producing output or waiting on a live
-# child. Unset means no extension past agent_timeout. Must be at least
+# child. Unset means no extension past agent_timeout, except that Document,
+# which also carries the agent-driven lint duty, then uses 1h. Must be at least
 # agent_timeout. The 10-minute quiet stop still ends a turn that goes idle.
 # agent_working_timeout: "1h"
 

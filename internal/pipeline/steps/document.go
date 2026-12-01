@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
+	"github.com/kunchenguid/no-mistakes/internal/config"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -158,7 +160,7 @@ func (s *DocumentStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcom
 	// comparing it after the pass detects changes a clean status would hide.
 	headBefore := sctx.Run.HeadSHA
 
-	result, err := sctx.RunAgentContext(ctx, agent.RunOpts{
+	result, err := sctx.RunAgentBudget(ctx, pipeline.AgentTimeout(sctx.Config), documentAgentWorkingTimeout(sctx.Config), pipeline.ErrAgentTimeout, agent.RunOpts{
 		Prompt:     prompt,
 		CWD:        sctx.WorkDir,
 		JSONSchema: schema,
@@ -218,6 +220,16 @@ func (s *DocumentStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcom
 		Findings:      string(findingsJSON),
 		FixSummary:    fixResultSummary(changesApplied),
 	}, nil
+}
+
+// documentAgentWorkingTimeout is the Document pass's still-working cap: the
+// operator's agent_working_timeout when set, otherwise
+// config.DefaultDocumentAgentWorkingTimeout.
+func documentAgentWorkingTimeout(cfg *config.Config) time.Duration {
+	if working := pipeline.AgentWorkingTimeout(cfg); working > 0 {
+		return working
+	}
+	return config.DefaultDocumentAgentWorkingTimeout
 }
 
 // validateDocumentAnalyzerFindings parses the document pass's structured
