@@ -224,12 +224,16 @@ func (s *DocumentStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcom
 
 // documentAgentWorkingTimeout is the Document pass's still-working cap: the
 // operator's agent_working_timeout when set, otherwise
-// config.DefaultDocumentAgentWorkingTimeout.
+// config.DefaultDocumentAgentWorkingTimeout while it exceeds agent_timeout,
+// and no cap when it does not.
 func documentAgentWorkingTimeout(cfg *config.Config) time.Duration {
 	if working := pipeline.AgentWorkingTimeout(cfg); working > 0 {
 		return working
 	}
-	return config.DefaultDocumentAgentWorkingTimeout
+	if config.DefaultDocumentAgentWorkingTimeout > pipeline.AgentTimeout(cfg) {
+		return config.DefaultDocumentAgentWorkingTimeout
+	}
+	return 0
 }
 
 // validateDocumentAnalyzerFindings parses the document pass's structured

@@ -50,7 +50,8 @@ const (
 	// budget for every other step.
 	DefaultAgentTimeout = 30 * time.Minute
 	// DefaultDocumentAgentWorkingTimeout is the Document pass's still-working
-	// cap while agent_working_timeout is unset. That pass also carries the
+	// cap while agent_working_timeout is unset and agent_timeout is shorter
+	// than it; otherwise the pass has no cap. That pass also carries the
 	// agent-driven lint duty, so its work grows with the change, and a turn
 	// still producing output at agent_timeout must not be cut there (#365).
 	DefaultDocumentAgentWorkingTimeout = time.Hour
@@ -1761,7 +1762,8 @@ agent_crash_retries: 0
 
 # Optional cap for a turn that is still producing output or waiting on a live
 # child. Unset means no extension past agent_timeout, except that Document,
-# which also carries the agent-driven lint duty, then uses 1h. Must be at least
+# which also carries the agent-driven lint duty, then uses 1h while
+# agent_timeout is shorter. Must be at least
 # agent_timeout. The 10-minute quiet stop still ends a turn that goes idle.
 # agent_working_timeout: "1h"
 

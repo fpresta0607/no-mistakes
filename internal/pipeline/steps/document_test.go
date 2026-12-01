@@ -102,7 +102,7 @@ func TestDocumentStep_StreamingAgentOutlivesTheSilentBudgetWithoutAConfiguredCap
 }
 
 // The Document pass's default still-working cap applies only while the
-// operator has set none.
+// operator has set none and it exceeds the silent budget.
 func TestDocumentAgentWorkingTimeout(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -110,9 +110,11 @@ func TestDocumentAgentWorkingTimeout(t *testing.T) {
 		cfg  *config.Config
 		want time.Duration
 	}{
-		{name: "unset uses the document default", cfg: &config.Config{AgentTimeout: config.DefaultAgentTimeout}, want: config.DefaultDocumentAgentWorkingTimeout},
-		{name: "configured cap wins", cfg: &config.Config{AgentTimeout: config.DefaultAgentTimeout, AgentWorkingTimeout: 3 * time.Hour}, want: 3 * time.Hour},
-		{name: "nil config uses the document default", cfg: nil, want: config.DefaultDocumentAgentWorkingTimeout},
+		{name: "unset uses the document default", cfg: &config.Config{AgentTimeout: 30 * time.Minute}, want: time.Hour},
+		{name: "configured cap wins", cfg: &config.Config{AgentTimeout: 30 * time.Minute, AgentWorkingTimeout: 3 * time.Hour}, want: 3 * time.Hour},
+		{name: "nil config uses the document default", cfg: nil, want: time.Hour},
+		{name: "unset with a silent budget of the default sets no cap", cfg: &config.Config{AgentTimeout: time.Hour}, want: 0},
+		{name: "unset with a longer silent budget sets no cap", cfg: &config.Config{AgentTimeout: 2 * time.Hour}, want: 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

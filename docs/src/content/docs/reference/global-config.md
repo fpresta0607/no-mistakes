@@ -748,23 +748,23 @@ A bare context cancellation is omitted because it adds no evidence.
 Accepts any positive Go `time.ParseDuration` string: `5m`, `30m`, `1h`, etc.
 Non-positive values are rejected when loading the global config.
 Raise it when those turns routinely stay quiet longer than this budget.
-With [`agent_working_timeout`](#agent_working_timeout) unset, this budget also stops a turn outside Document that is still working, so set that cap when busy turns are cut here.
+With [`agent_working_timeout`](#agent_working_timeout) unset, this budget also stops a turn that is still working, in Document too once this budget is `1h` or more, so set that cap when busy turns are cut here.
 It is global-only: repository config and environment variables cannot override it.
 
 ### agent_working_timeout
 
 Optional cap for one invocation that is still producing output, or waiting on a live child, after [`agent_timeout`](#agent_timeout) expires.
 Unset means no extension: the turn stops at `agent_timeout`, including when it is still working.
-The [Document step](/no-mistakes/reference/pipeline-steps/#document) is the one exception: unset, its turn uses a `1h` cap, because that pass also carries the agent-driven lint duty and its work grows with the change.
+The [Document step](/no-mistakes/reference/pipeline-steps/#document) is the one exception: unset, its turn uses a `1h` cap while `agent_timeout` is shorter than that, because that pass also carries the agent-driven lint duty and its work grows with the change.
 Set, it is the absolute deadline for that still-working turn, not a multiple of the silent budget.
 The 10-minute quiet stop still cancels a turn that goes idle before the cap.
 The value must be at least `agent_timeout`.
 [`review_agent_working_timeout`](#review_agent_working_timeout) and [`test_agent_working_timeout`](#test_agent_working_timeout) are the same cap for Review and Test.
 
-|         |                           |
-| ------- | ------------------------- |
-| Type    | `string` (Go duration)    |
-| Default | unset (`1h` for Document) |
+|         |                                                        |
+| ------- | ------------------------------------------------------ |
+| Type    | `string` (Go duration)                                 |
+| Default | unset (`1h` for Document while `agent_timeout` < `1h`) |
 
 Accepts any positive Go `time.ParseDuration` string.
 Non-positive values are rejected when loading the global config.
