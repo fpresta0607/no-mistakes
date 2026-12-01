@@ -85,10 +85,13 @@ func TestAuthoredValidationAdmissionWithNoReplyReportsTheElapsedWait(t *testing.
 	if err == nil || strings.Contains(output, "authored admission refused") {
 		t.Fatalf("an admission with no reply within --wait was not reported as an elapsed wait: %v\n%s", err, output)
 	}
-	for _, want := range []string{"wait of 1s elapsed", "no-mistakes axi status"} {
+	for _, want := range []string{"wait of 1s elapsed while waiting for the authored admission", "no-mistakes axi status"} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("output lacks %q:\n%s", want, output)
 		}
+	}
+	if strings.Contains(output, "driving the run") {
+		t.Fatalf("an admission with no reply claims a run was being driven:\n%s", output)
 	}
 }
 

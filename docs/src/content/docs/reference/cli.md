@@ -497,7 +497,7 @@ Each stage of the admission has its own two-minute budget, from waiting for the 
 A wait for a branch or the run bookkeeping that another run holds, or a Git call that hangs, ends at its stage's budget instead of after the holder or the call finishes.
 The command returns within `--wait`: the admission waits for at most 15 minutes of it, and driving the accepted child uses what is left.
 The daemon gives up one second before the caller's own deadline, so the refusal reaches the caller.
-If `--wait` elapses before the daemon replies, the command reports the elapsed wait and points to `no-mistakes axi status`, as `axi run` does.
+If `--wait` elapses before the daemon replies, the command reports that the wait elapsed while waiting for the authored admission, not while driving a run, and points to `no-mistakes axi status`.
 A refusal at a budget or deadline names the stage that spent the time, how long the admission had run, and how long each stage before it took.
 A failed read of the gate's origin URL or the registered repository URL is reported as that read's own error with its stage, never as a repository mismatch.
 The daemon log records each admission's stage times when it succeeds.

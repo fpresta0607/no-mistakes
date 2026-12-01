@@ -69,7 +69,7 @@ func newValidationAdmissionCmd(isTerminal bool) *cobra.Command {
 			var result ipc.ValidateAuthoredResult
 			if err := environment.client.CallWithContext(waitCtx, ipc.MethodValidateAuthored, &ipc.ValidateAuthoredParams{Request: *request, CallerDir: directory}, &result, ipc.ValidateAuthoredTimeout); err != nil {
 				if isAxiWaitElapsed(ctx, waitCtx, err) {
-					return emitAxiWaitElapsed(command, wait, "no-mistakes axi status")
+					return emitAxiWaitElapsedWhile(command, wait, "waiting for the authored admission", "", "no-mistakes axi status")
 				}
 				return emitError(command, 1, fmt.Sprintf("authored admission refused: %v", err), "Preserve the declared source and predecessor; inspect axi status before changing the admission request")
 			}
