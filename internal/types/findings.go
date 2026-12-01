@@ -252,11 +252,6 @@ type Finding struct {
 	// every non-CI finding.
 	Check   string `json:"check,omitempty"`
 	CheckID string `json:"check_id,omitempty"`
-	// FailingInput and WrongResult are a repair round's concrete failure: the
-	// input that reaches the defect and the wrong result it produces. Naming
-	// both is what lets a finding outside the repair keep blocking.
-	FailingInput string `json:"failing_input,omitempty"`
-	WrongResult  string `json:"wrong_result,omitempty"`
 }
 
 // TestScenario is one named end-to-end scenario the test step derived from the
@@ -369,8 +364,6 @@ type findingWire struct {
 	Category            string `json:"category,omitempty"`
 	Check               string `json:"check,omitempty"`
 	CheckID             string `json:"check_id,omitempty"`
-	FailingInput        string `json:"failing_input,omitempty"`
-	WrongResult         string `json:"wrong_result,omitempty"`
 	RequiresHumanReview *bool  `json:"requires_human_review,omitempty"`
 }
 
@@ -421,9 +414,11 @@ type Findings struct {
 	// ClosedFindings is a repair round's positive verdict: the selected findings
 	// the rereview confirmed the repair closed. Empty on every other payload.
 	ClosedFindings []string `json:"closed_findings,omitempty"`
-	// FollowUps is step-owned, never agent output: this round's findings outside
-	// the repair's change that name no concrete failure. They are on the record
-	// and block nothing, so they never join Items or the outstanding set.
+	// FollowUps is step-owned, never agent output: this round's findings that
+	// cannot hold the run, every one below error severity and, in a repair
+	// round, every one outside the repair's change. They are on the record, are
+	// filed with the run's follow-up issue and block nothing, so they never join
+	// Items or the outstanding set.
 	FollowUps      []Finding      `json:"follow_ups,omitempty"`
 	Tested         []string       `json:"tested,omitempty"`
 	TestingSummary string         `json:"testing_summary,omitempty"`
@@ -789,8 +784,6 @@ func (f *Finding) UnmarshalJSON(data []byte) error {
 	f.Category = wire.Category
 	f.Check = wire.Check
 	f.CheckID = wire.CheckID
-	f.FailingInput = wire.FailingInput
-	f.WrongResult = wire.WrongResult
 	if f.Action == "" && wire.RequiresHumanReview != nil {
 		if *wire.RequiresHumanReview {
 			f.Action = ActionAskUser

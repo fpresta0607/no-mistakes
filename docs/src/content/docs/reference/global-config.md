@@ -438,6 +438,12 @@ same `agent` / `model` / `effort` fields plus `after_round`: the number of
 leading rounds that stay on the base role. `after_round` defaults to `1`, so the
 overlay takes over from round 2.
 
+`reviewer_after_round` is the review step's recheck model.
+The first review round runs on `reviewer`, and with the default `after_round` every later round, each the rereview of a repair, runs on `reviewer_after_round`.
+A later round only checks the earlier findings against the repair and judges the lines the repair changed (see the [Review step](/no-mistakes/reference/pipeline-steps/#review)), so a faster tier usually fits it.
+When `reviewer_after_round` is unset, every round runs on `reviewer`.
+A [launch selection](/no-mistakes/reference/cli/#launch-selections) can name a recheck chain for one run.
+
 ```yaml
 review_agents:
   fixer:

@@ -1576,13 +1576,14 @@ func writeFindingLine(b *strings.Builder, f types.Finding, flavor prBodyFlavor) 
 	b.WriteString(fmt.Sprintf("- %s %s%s\n", emoji, loc, escapePRText(f.Description, flavor)))
 }
 
-// writeReviewFollowUps lists a repair round's findings outside the repair, so a
-// reader of the PR has what the run recorded without blocking on it.
+// writeReviewFollowUps lists a round's follow-ups, its findings below error
+// severity and, in a repair round, those outside the repair, so a reader of
+// the PR has what the run recorded without blocking on it.
 func writeReviewFollowUps(b *strings.Builder, findings *types.Findings, flavor prBodyFlavor) {
 	if len(findings.FollowUps) == 0 {
 		return
 	}
-	b.WriteString("\nFollow-ups outside the repair, not blocking:\n\n")
+	b.WriteString("\nFollow-ups, not blocking:\n\n")
 	for _, f := range findings.FollowUps {
 		writeFindingLine(b, f, flavor)
 	}

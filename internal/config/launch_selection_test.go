@@ -24,7 +24,7 @@ func TestApplyLaunchSelectionReplacesTheChainForEveryRole(t *testing.T) {
 	}
 	chain := []agentcfg.Selection{{Harness: types.AgentClaude, Model: "task-model", Effort: agentcfg.EffortHigh}}
 
-	if err := cfg.ApplyLaunchSelection(chain, chain, chain); err != nil {
+	if err := cfg.ApplyLaunchSelection(chain, chain, chain, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -52,7 +52,7 @@ func TestApplyLaunchSelectionKeepsANamedFallbackInOrder(t *testing.T) {
 		{Harness: types.AgentCodex, Model: "fallback-model", Effort: agentcfg.EffortXHigh, ServiceTier: "default"},
 	}
 
-	if err := cfg.ApplyLaunchSelection(chain, chain, chain); err != nil {
+	if err := cfg.ApplyLaunchSelection(chain, chain, chain, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -68,7 +68,7 @@ func TestApplyLaunchSelectionRefusesAnEmptyOrRepeatedChain(t *testing.T) {
 	claude := agentcfg.Selection{Harness: types.AgentClaude, Model: "task-model", Effort: agentcfg.EffortHigh}
 	for name, chain := range map[string][]agentcfg.Selection{"empty": nil, "repeated": {claude, claude}} {
 		cfg := &Config{Agent: types.AgentCodex}
-		if err := cfg.ApplyLaunchSelection(chain, chain, chain); err == nil {
+		if err := cfg.ApplyLaunchSelection(chain, chain, chain, nil); err == nil {
 			t.Fatalf("%s chain was applied", name)
 		}
 		if cfg.Agent != types.AgentCodex || cfg.Agents != nil {
@@ -88,7 +88,7 @@ func TestApplyLaunchSelectionPinsTheReviewerAndFixerTheirOwnChains(t *testing.T)
 		AgentConfig:  map[string]agentcfg.Profile{"claude": {Model: "operator-claude", Effort: agentcfg.EffortLow}},
 	}
 
-	if err := cfg.ApplyLaunchSelection([]agentcfg.Selection{primary}, []agentcfg.Selection{reviewer, reviewerFallback}, []agentcfg.Selection{fixer}); err != nil {
+	if err := cfg.ApplyLaunchSelection([]agentcfg.Selection{primary}, []agentcfg.Selection{reviewer, reviewerFallback}, []agentcfg.Selection{fixer}, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -120,12 +120,71 @@ func TestApplyLaunchSelectionRefusesAFixerWithAFallback(t *testing.T) {
 	}
 	cfg := &Config{Agent: types.AgentCodex}
 
-	err := cfg.ApplyLaunchSelection(primary, primary, fixer)
+	err := cfg.ApplyLaunchSelection(primary, primary, fixer, nil)
 
 	if err == nil || !strings.Contains(err.Error(), "fixer") {
 		t.Fatalf("a fixer chain with a fallback was applied: %v", err)
 	}
 	if cfg.Agent != types.AgentCodex || cfg.Agents != nil || cfg.ReviewAgents != nil {
+		t.Fatalf("a refused selection changed the configuration: %+v", cfg)
+	}
+}
+
+// A recheck chain pins review_agents.reviewer_after_round, so review rounds
+// after the first run on it (issue #517). Without one, every round runs on the
+// reviewer chain.
+func TestApplyLaunchSelectionPinsTheRecheckChainForLaterRounds(t *testing.T) {
+	primary := []agentcfg.Selection{{Harness: types.AgentClaude, Model: "task-model", Effort: agentcfg.EffortHigh}}
+	reviewer := []agentcfg.Selection{{Harness: types.AgentClaude, Model: "review-model", Effort: agentcfg.EffortXHigh}}
+	recheck := []agentcfg.Selection{
+		{Harness: types.AgentClaude, Model: "recheck-model", Effort: agentcfg.EffortMedium},
+		{Harness: types.AgentCodex, Model: "recheck-fallback", Effort: agentcfg.EffortHigh, ServiceTier: "default"},
+	}
+	cases := []struct {
+		name    string
+		recheck []agentcfg.Selection
+		want    *ReviewAgent
+	}{
+		{name: "no recheck chain"},
+		{name: "a recheck chain", recheck: recheck, want: &ReviewAgent{Agent: types.AgentClaude, Model: "recheck-model", Effort: agentcfg.EffortMedium, Fallback: []ReviewAgent{
+			{Agent: types.AgentCodex, Model: "recheck-fallback", Effort: agentcfg.EffortHigh},
+		}}},
+		{name: "a recheck chain equal to the reviewer", recheck: reviewer, want: &ReviewAgent{Agent: types.AgentClaude, Model: "review-model", Effort: agentcfg.EffortXHigh}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{Agent: types.AgentCodex}
+
+			if err := cfg.ApplyLaunchSelection(primary, reviewer, primary, tc.recheck); err != nil {
+				t.Fatal(err)
+			}
+
+			got, isPinned := cfg.ReviewAgents[RoleReviewerAfterRound]
+			if tc.want == nil {
+				if isPinned {
+					t.Fatalf("recheck role = %+v, want none so later rounds run on the reviewer", got)
+				}
+				return
+			}
+			if !reflect.DeepEqual(got, *tc.want) {
+				t.Fatalf("recheck role = %+v, want %+v", got, *tc.want)
+			}
+			if got.TakesOverFromRound() != 2 {
+				t.Fatalf("recheck takes over from round %d, want 2", got.TakesOverFromRound())
+			}
+		})
+	}
+}
+
+func TestApplyLaunchSelectionRefusesARecheckChainNamingAHarnessTwice(t *testing.T) {
+	primary := []agentcfg.Selection{{Harness: types.AgentClaude, Model: "task-model", Effort: agentcfg.EffortHigh}}
+	recheck := []agentcfg.Selection{primary[0], {Harness: types.AgentClaude, Model: "recheck-model", Effort: agentcfg.EffortHigh}}
+	cfg := &Config{Agent: types.AgentCodex}
+
+	if err := cfg.ApplyLaunchSelection(primary, primary, primary, recheck); err == nil {
+		t.Fatal("a recheck chain naming one harness twice was applied")
+	}
+	if cfg.Agent != types.AgentCodex || cfg.ReviewAgents != nil {
 		t.Fatalf("a refused selection changed the configuration: %+v", cfg)
 	}
 }

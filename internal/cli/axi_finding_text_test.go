@@ -174,3 +174,47 @@ func TestAxiLogsReportsUnparseableRecordedFindings(t *testing.T) {
 		t.Fatalf("the log section should still render alongside the findings error:\n%s", out.String())
 	}
 }
+
+// Where a pull request body withholds finding text, it points at this command
+// for the review's follow-ups, so the command lists every round's follow-ups,
+// each once (issue #517).
+func TestAxiLogsListsTheRunsReviewFollowUps(t *testing.T) {
+	repoDir, _, database, repo := setupAxiQueryRepo(t)
+	chdir(t, repoDir)
+	dbRun, err := database.InsertRun(repo.ID, "feature/findings", "head", "base")
+	if err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	stepResult, err := database.InsertStepResult(dbRun.ID, types.StepReview)
+	if err != nil {
+		t.Fatalf("insert step: %v", err)
+	}
+	note := types.Finding{ID: "w-1", Severity: "warning", File: "a.go", Action: types.ActionAskUser, Description: "name the constant"}
+	for round, followUps := range [][]types.Finding{{note}, {note, {ID: "i-1", Severity: "info", File: "b.go", Action: types.ActionAutoFix, Description: "split the helper"}}} {
+		raw, err := types.MarshalFindingsJSON(types.Findings{FollowUps: followUps})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.InsertStepRound(stepResult.ID, round+1, "initial", &raw, nil, 0); err != nil {
+			t.Fatalf("insert round: %v", err)
+		}
+	}
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&out)
+	if err := runAxiLogs(cmd, string(types.StepReview), dbRun.ID, false); err != nil {
+		t.Fatalf("axi logs: %v\n%s", err, out.String())
+	}
+
+	var doc struct {
+		FollowUps []decodedFindingRow `toon:"follow_ups"`
+	}
+	if err := toon.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("decode logs: %v\n%s", err, out.String())
+	}
+	if len(doc.FollowUps) != 2 || doc.FollowUps[0].Description != "name the constant" || doc.FollowUps[1].Description != "split the helper" {
+		t.Fatalf("follow-ups = %+v, want each round's follow-ups once:\n%s", doc.FollowUps, out.String())
+	}
+}

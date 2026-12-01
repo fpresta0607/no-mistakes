@@ -45,7 +45,7 @@ type Score struct {
 // needed. Headline recall uses the full cascade; exact vs fuzzy counts are
 // reported separately so a threshold change is visible.
 func ScoreCandidate(labels Labels, findingsJSON string) Score {
-	candidate := parseFindingItems(findingsJSON)
+	candidate := parseCandidateFindings(findingsJSON)
 	assigned := assignMatches(labels.Findings, candidate)
 	used := make([]bool, len(candidate))
 	var score Score
@@ -76,6 +76,21 @@ func ScoreCandidate(labels Labels, findingsJSON string) Score {
 		}
 	}
 	return score
+}
+
+// parseCandidateFindings is every finding the candidate reviewer raised. The
+// review step records each one below error severity, and each one outside a
+// repair's change, as a follow-up rather than a blocking item, but the
+// reviewer still raised it, so it is matched against gold like any other.
+func parseCandidateFindings(raw string) []types.Finding {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	findings, err := types.ParseFindingsJSON(raw)
+	if err != nil {
+		return nil
+	}
+	return append(findings.Items, findings.FollowUps...)
 }
 
 func parseFindingItems(raw string) []types.Finding {

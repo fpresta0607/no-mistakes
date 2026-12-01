@@ -369,7 +369,7 @@ Task:
 - For any new or changed logic, construct at least one concrete input or state and trace it through the code, looking for a case that produces a wrong result without erroring.
 - When changed behavior reads, writes, returns, indexes, caches, logs, or otherwise processes potentially protected resources or user data, trace a concrete operation or disclosure across the relevant boundaries. Check where identity is established and whether unauthenticated execution remains reachable; whether authorization is enforced at the earliest shared boundary used by every caller; ownership, role, tenant, organization, and administrative scope including alternate call paths; public responses and serialization of private fields, PII, drafts, internal metadata, or reviewer/admin-only data; secondary disclosure through search projections, caches, logs, telemetry, error details, exports, and generated artifacts; and fail-open defaults, missing-context behavior, preview or bypass paths, and stale authorization assumptions.
 - Report an authorization or privacy finding only with source-backed evidence of a concrete reachable operation or disclosure path. Identify the protected resource or field, the bypass or missing control, and the resulting unauthorized action or exposure. Do not infer a finding merely because middleware, an authorization call, or an auth-related test is absent by name; accept equivalent controls and intentionally public data when the source proves them.
-- Repository instructions own access policy. If changed behavior introduces a concrete material operation or disclosure involving potentially protected resources or user data, and the instructions and source do not establish whether it is allowed, you MUST emit an "ask-user" finding that names the missing policy decision. Do not report immaterial or pre-existing ambiguity, and do not invent access policy. A source-proven routine defect retains the existing "auto-fix" semantics.
+- Repository instructions own access policy. If changed behavior introduces a concrete material operation or disclosure involving potentially protected resources or user data, and the instructions and source do not establish whether it is allowed, you MUST emit an "ask-user" finding that names the missing policy decision, at severity "error" so it holds the run. Do not report immaterial or pre-existing ambiguity, and do not invent access policy. A source-proven routine defect retains the existing "auto-fix" semantics.
 - When source evidence proves the failure remains reachable, report the concrete path and recommend the earliest supported shared boundary that would make the invariant hold, rather than duplicating another symptom patch.
 - Do not infer a systemic flaw from code shape, duplication, or architectural preference alone. Do not demand a shared abstraction or broad redesign without a concrete reachable path, violated invariant, or immediately competing semantic owner.
 - Report a finding only when you can construct a concrete sequence that occurs during the change's intended usage, including rare but real sequences those callers actually perform. Do not report a finding whose only supporting path is a hypothetical unused execution that intended callers, the public API, or documented usage never take.
@@ -384,7 +384,7 @@ Task:
 Rules:
 - Anchor every finding to a specific file and one-indexed line number in the changed code when possible.
 - When you report a defect, enumerate in that same finding every other place in the changed code where the same invariant is violated or must hold (another axis, direction, or representation; a sibling call path, command, action, or state transition; another consumer of the same input, field, or record), each as file:line with a few words. Report the class once, anchored at the primary site, instead of one site now and its siblings after the next fix. When the defect is incomplete validation of an input, response, or record, list every consumed field that is still unvalidated in that one finding.
-- Use severity "error" for problems that should absolutely not get merged, "warning" for things that are worth addressing but can be done in a follow up, and "info" for things that are nice to have.
+- Use severity "error" only for a correctness, security, or regression defect that must not be merged, "warning" for something worth addressing in a follow-up, and "info" for something nice to have. Only an error holds this run. Every warning and info finding is recorded as a follow-up and filed on one follow-up issue, so still report each one you can substantiate.
 - Be concise and actionable. No generic advice like "add more tests".
 - Only comment on things that genuinely matter.
 - Do NOT report styling, formatting, linting, compilation, or type-checking issues.
@@ -553,12 +553,20 @@ Risk assessment (after listing all findings):
 		sctx.Log(fmt.Sprintf("dropped %d deferred pipeline-owned delivery finding(s) (owned by later push/PR/CI steps)", n))
 		findings = stripped
 	}
-	if repair != nil {
-		repair.split(sctx.Log, &findings)
-	} else {
-		// Only a repair round is asked for a closed verdict, and the verdict
-		// can clear a selected finding beside a no-op note in its file.
-		findings.ClosedFindings = nil
+	// Each turn's own findings are classified once, before the open questions
+	// join them: a question row is not the reviewer's finding to demote. A
+	// coverage continuation's findings already were, the retained round's when
+	// it was recorded and the completion turn's in completeCoverageGaps, and
+	// they carry that turn's question rows.
+	if retained == nil {
+		if repair != nil {
+			repair.split(sctx.Log, &findings)
+		} else {
+			// Only a repair round is asked for a closed verdict, and the verdict
+			// can clear a selected finding beside a no-op note in its file.
+			findings.ClosedFindings = nil
+		}
+		recordBelowErrorAsFollowUps(sctx.Log, &findings, hasUnclosedFindingAwaitingVerification(sctx, findings.ClosedFindings))
 	}
 
 	// Read the conversation the turn that just ended left behind. Answers
@@ -577,6 +585,11 @@ Risk assessment (after listing all findings):
 			return nil, err
 		}
 	}
+	settled, err := settledReviewFindings(sctx, reviewTargetSHA)
+	if err != nil {
+		return nil, err
+	}
+	dropSettledFindings(sctx.Log, &findings, settled)
 	needsApproval := hasBlockingFindings(findings.Items)
 	if !needsApproval && !reviewedPathsCoverReviewable(findings.ReviewedPaths, reviewable) {
 		// A clean round certifies the whole head, so it is held to a positive
@@ -603,6 +616,7 @@ Risk assessment (after listing all findings):
 			return nil, err
 		}
 		findings = completed
+		dropSettledFindings(sctx.Log, &findings, settled)
 		needsApproval = hasBlockingFindings(findings.Items)
 		if !needsApproval && !reviewedPathsCoverReviewable(findings.ReviewedPaths, reviewable) {
 			sctx.Log(uncoveredReviewMessage(findings.ReviewedPaths, reviewable))
@@ -827,8 +841,9 @@ func (s *ReviewStep) completeCoverageGaps(sctx *pipeline.StepContext, basePrompt
 	if repair != nil {
 		repair.split(sctx.Log, &completion)
 		findings.ClosedFindings = append(findings.ClosedFindings, completion.ClosedFindings...)
-		findings.FollowUps = append(findings.FollowUps, completion.FollowUps...)
 	}
+	recordBelowErrorAsFollowUps(sctx.Log, &completion, hasUnclosedFindingAwaitingVerification(sctx, findings.ClosedFindings))
+	findings.FollowUps = append(findings.FollowUps, completion.FollowUps...)
 	findings.Items = append(findings.Items, completion.Items...)
 	findings.ReviewedPaths = mergeReviewedPaths(findings.ReviewedPaths, completion.ReviewedPaths)
 	mergeReviewRisk(&findings, completion)
@@ -1085,8 +1100,6 @@ func sanitizedPreviousFindingsForPrompt(raw string) string {
 		findings.Items[i].ReviewScope = sanitizePromptText(findings.Items[i].ReviewScope)
 		findings.Items[i].Category = sanitizePromptText(findings.Items[i].Category)
 		findings.Items[i].Check = sanitizePromptText(findings.Items[i].Check)
-		findings.Items[i].FailingInput = sanitizePromptMultilineText(findings.Items[i].FailingInput)
-		findings.Items[i].WrongResult = sanitizePromptMultilineText(findings.Items[i].WrongResult)
 	}
 	// These describe the round that raised the findings and are not work for
 	// the fixer, which must not chase a follow-up.

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
@@ -92,6 +93,11 @@ func selectionFixture(t *testing.T, agent string, isClaudeFailing, isRecovery bo
 	if !isRecovery {
 		factory = func() []pipeline.Step { return []pipeline.Step{&launchAssertionFixtureStep{}} }
 	}
+	return selectionFixtureWithSteps(t, agent, isClaudeFailing, factory)
+}
+
+func selectionFixtureWithSteps(t *testing.T, agent string, isClaudeFailing bool, factory StepFactory) (manager *RunManager, root *paths.Paths, database *db.DB, repository *db.Repo, head, claudeMarker, codexMarker string) {
+	t.Helper()
 	manager, root, database, repository, head, _, _ = launchAssertionFixture(t, factory)
 	claude, claudeMarker := selectionHarness(t, types.AgentClaude, isClaudeFailing)
 	codex, codexMarker := selectionHarness(t, types.AgentCodex, false)
@@ -187,6 +193,57 @@ func TestLaunchSelectionRunsTheReviewerAndFixerOnTheirOwnModels(t *testing.T) {
 		model, effort, _ := strings.Cut(want[index], " --effort ")
 		if !strings.Contains(line, model) || !strings.Contains(line, "--effort "+effort) || !strings.Contains(line, "--strict-mcp-config") {
 			t.Fatalf("duty %d ran %s, want %s with the operator's arguments", index, line, want[index])
+		}
+	}
+	if started := markerLines(t, codexMarker); started != nil {
+		t.Fatalf("the machine's Codex review roles started for a run that selected its own: %v", started)
+	}
+}
+
+// recheckFixtureStep reviews twice, as a first round and as the round after a
+// repair.
+type recheckFixtureStep struct{}
+
+func (*recheckFixtureStep) Name() types.StepName { return types.StepReview }
+func (*recheckFixtureStep) Execute(step *pipeline.StepContext) (*pipeline.StepOutcome, error) {
+	for _, round := range []int{1, 2} {
+		if _, err := step.Agent.Run(step.Ctx, agent.RunOpts{Prompt: "model-free launch fixture", CWD: step.WorkDir, Purpose: "review", Round: round}); err != nil {
+			return nil, err
+		}
+	}
+	return &pipeline.StepOutcome{}, nil
+}
+
+// A launch selection's recheck chain serves every review round after the
+// first, and the reviewer chain serves the first (issue #517).
+func TestLaunchSelectionRunsLaterReviewRoundsOnTheRecheckChain(t *testing.T) {
+	manager, _, database, repository, head, claudeMarker, codexMarker := selectionFixtureWithSteps(t, "codex", false, func() []pipeline.Step { return []pipeline.Step{&recheckFixtureStep{}} })
+	reviewer := agentcfg.Selection{Harness: types.AgentClaude, Model: "claude-reviewer-fixture", Effort: agentcfg.EffortXHigh}
+	recheck := agentcfg.Selection{Harness: types.AgentClaude, Model: "claude-recheck-fixture", Effort: agentcfg.EffortMedium}
+	expected := &launchassert.Expectation{TrustedSHA: head, Apply: true, Profiles: map[string][]agentcfg.Selection{
+		"primary": {selectedClaude}, "reviewer": {reviewer}, "fixer": {selectedClaude}, "reviewer_after_round": {recheck},
+	}}
+
+	receipt, err := manager.HandleStartFreshRun(context.Background(), &ipc.StartFreshRunParams{
+		RepoID: repository.ID, Branch: "feature", HeadSHA: head, Intent: "recheck on its own model",
+		LaunchNonce: "recheck-task", ValidationGeneration: "generation", LaunchAssertion: expected,
+	})
+
+	if err != nil || receipt.LaunchAssertionProof.Check(expected) != nil {
+		t.Fatalf("selection receipt = %+v %v", receipt, err)
+	}
+	if run := waitForRunTerminalState(t, database, receipt.RunID); run.Status != types.RunCompleted {
+		t.Fatalf("selected run = %+v", run)
+	}
+	lines := markerLines(t, claudeMarker)
+	want := []string{"--model claude-reviewer-fixture --effort xhigh", "--model claude-recheck-fixture --effort medium"}
+	if len(lines) != len(want) {
+		t.Fatalf("Claude ran %d of the 2 review rounds: %v", len(lines), lines)
+	}
+	for index, line := range lines {
+		model, effort, _ := strings.Cut(want[index], " --effort ")
+		if !strings.Contains(line, model) || !strings.Contains(line, "--effort "+effort) {
+			t.Fatalf("review round %d ran %s, want %s", index+1, line, want[index])
 		}
 	}
 	if started := markerLines(t, codexMarker); started != nil {

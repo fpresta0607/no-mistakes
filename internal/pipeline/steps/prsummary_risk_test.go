@@ -73,7 +73,7 @@ func TestBuildPipelineSummary_ListsReviewFollowUps(t *testing.T) {
 
 			md, _ := BuildPipelineSummary(steps, rounds, testPipelineHeadSHA)
 
-			if !strings.Contains(md, "Follow-ups outside the repair, not blocking:") || !strings.Contains(md, "`cmd/main.go:10` - break &lt;/details&gt;") {
+			if !strings.Contains(md, "Follow-ups, not blocking:") || !strings.Contains(md, "`cmd/main.go:10` - break &lt;/details&gt;") {
 				t.Fatalf("expected the follow-up listed and HTML-escaped, got:\n%s", md)
 			}
 			if strings.Contains(md, "break </details>") {

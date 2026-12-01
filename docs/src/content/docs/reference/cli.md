@@ -425,7 +425,10 @@ Before the proof, the daemon replaces this run's agent chain with the `primary` 
 A `reviewer` or `fixer` chain equal to `primary` runs that role on the primary chain, as above.
 One that differs pins the role, on the same harness or another: [`review_agents.reviewer`](/no-mistakes/reference/global-config/#review_agents) becomes the reviewer chain's first entry with the rest as its `fallback`, and `review_agents.fixer` becomes the fixer chain's entry.
 It changes that run alone and writes no config file, so one daemon can run launches started at the same time each on the harnesses its own caller names.
-A selection names exactly the `primary`, `reviewer` and `fixer` roles (the later-round roles are refused), each chain names a harness once, and a `fixer` chain that differs from `primary` names one entry, since `review_agents.fixer` takes no fallback.
+A selection names the `primary`, `reviewer` and `fixer` roles, each chain names a harness once, and a `fixer` chain that differs from `primary` names one entry, since `review_agents.fixer` takes no fallback.
+It may also name a `reviewer_after_round` chain, the recheck chain, which always pins [`review_agents.reviewer_after_round`](/no-mistakes/reference/global-config/#later-round-role-overrides), its first entry as the role and the rest as its `fallback`, so every review round after the first runs on it.
+Without one, every review round of the run runs on the `reviewer` chain.
+A `fixer_after_round` chain is refused.
 
 ```json
 {

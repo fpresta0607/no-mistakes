@@ -27,7 +27,8 @@ const MaxBytes = 8192
 // launch on the harness its own caller names, with no config file edited. A
 // reviewer or fixer chain that differs from the primary pins that review role;
 // a pinned fixer names one profile, since review_agents.fixer takes no
-// fallback.
+// fallback. An optional reviewer_after_round chain is the recheck chain every
+// review round after the first runs on.
 type Expectation struct {
 	TrustedSHA string                          `json:"trusted_sha"`
 	Profiles   map[string][]agentcfg.Selection `json:"profiles"`
@@ -63,8 +64,12 @@ func (e *Expectation) Validate() error {
 		}
 	}
 	if e.Apply {
-		if len(e.Profiles) != 3 {
-			return fmt.Errorf("launch selection names a chain for the primary, reviewer and fixer roles alone")
+		for role := range e.Profiles {
+			switch role {
+			case "primary", "reviewer", "fixer", "reviewer_after_round":
+			default:
+				return fmt.Errorf("launch selection names a chain for the primary, reviewer and fixer roles and an optional reviewer_after_round recheck role alone")
+			}
 		}
 		if fixer := e.Profiles["fixer"]; len(fixer) > 1 && !slices.Equal(fixer, e.Profiles["primary"]) {
 			return fmt.Errorf("launch selection names one fixer profile unless the fixer runs the primary chain")

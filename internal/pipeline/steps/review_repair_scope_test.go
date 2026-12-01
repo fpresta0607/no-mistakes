@@ -128,22 +128,9 @@ func TestRepairRoundScopeSplit(t *testing.T) {
 		{name: "a negative line cannot be placed", finding: withFile(outside, "other.go", -1)},
 		{name: "a line past the file cannot be placed", finding: withFile(outside, "other.go", 101)},
 		{name: "the last existing line can be placed", finding: withFile(outside, "other.go", 100), wantFollowUp: true},
-		{
-			name:    "it names the input and the wrong result",
-			finding: Finding{File: "other.go", Line: 3, Description: "d", Action: types.ActionAutoFix, FailingInput: "an empty list", WrongResult: "it panics"},
-		},
-		{
-			name:         "an input without a wrong result",
-			finding:      Finding{File: "other.go", Line: 3, Description: "d", Action: types.ActionAutoFix, FailingInput: "an empty list", WrongResult: "  "},
-			wantFollowUp: true,
-		},
-		{
-			name:         "a wrong result without an input",
-			finding:      Finding{File: "other.go", Line: 3, Description: "d", Action: types.ActionAutoFix, WrongResult: "it panics"},
-			wantFollowUp: true,
-		},
-		{name: "an ask-user finding is a person's decision", finding: Finding{File: "other.go", Line: 3, Description: "d", Action: types.ActionAskUser}},
-		{name: "an unclassified finding fails closed to ask-user", finding: Finding{File: "other.go", Line: 3, Description: "d"}},
+		{name: "an error outside the repair", finding: Finding{File: "other.go", Line: 3, Severity: "error", Description: "d", Action: types.ActionAutoFix}, wantFollowUp: true},
+		{name: "an ask-user finding outside the repair", finding: Finding{File: "other.go", Line: 3, Severity: "error", Description: "d", Action: types.ActionAskUser}, wantFollowUp: true},
+		{name: "an unclassified finding outside the repair", finding: Finding{File: "other.go", Line: 3, Severity: "error", Description: "d"}, wantFollowUp: true},
 		{name: "beside a selected finding not named closed", finding: withFile(outside, "selected.go", 90), closed: []string{}},
 		{name: "in another file while a selected finding has no verdict", finding: outside, closed: []string{}},
 		{name: "beside a selected finding named closed", finding: withFile(outside, "selected.go", 90), wantFollowUp: true},
@@ -355,13 +342,8 @@ func TestRepairReviewSchemaDeclaresTheRepairOutputOnlyOnARepairRound(t *testing.
 	if repair.Properties.ClosedFindings == nil {
 		t.Fatal("repair schema does not declare closed_findings")
 	}
-	for _, field := range []string{"failing_input", "wrong_result"} {
-		if repair.Properties.Findings.Items.Properties[field] == nil {
-			t.Errorf("repair schema does not declare %s", field)
-		}
-		if base.Properties.Findings.Items.Properties[field] != nil {
-			t.Errorf("the ordinary review schema declares %s", field)
-		}
+	if !reflect.DeepEqual(repair.Properties.Findings.Items.Properties, base.Properties.Findings.Items.Properties) {
+		t.Errorf("repair schema changed the finding fields: %v", repair.Properties.Findings.Items.Properties)
 	}
 	if base.Properties.ClosedFindings != nil {
 		t.Error("the ordinary review schema declares closed_findings")
@@ -419,8 +401,7 @@ func TestSanitizedPreviousFindingsKeepTheRepairRecordFromTheFixer(t *testing.T) 
 	t.Parallel()
 	raw, err := types.MarshalFindingsJSON(Findings{
 		Items: []Finding{{
-			ID: "f-1", Severity: "error", Description: "d", Action: "auto-fix",
-			FailingInput: "<<<<<<< HEAD an input", WrongResult: "<<<<<<< HEAD a result",
+			ID: "f-1", Severity: "error", Description: "<<<<<<< HEAD the defect", Action: "auto-fix",
 		}},
 		FollowUps:      []Finding{{Severity: "warning", Description: "a thought for later", Action: "auto-fix"}},
 		ClosedFindings: []string{"f-9"},
@@ -435,10 +416,10 @@ func TestSanitizedPreviousFindingsKeepTheRepairRecordFromTheFixer(t *testing.T) 
 		t.Fatalf("the fixer was handed the record of another round: %s", got)
 	}
 	if strings.Contains(got, "<<<<<<<") {
-		t.Fatalf("a concrete failure reached the prompt unsanitized: %s", got)
+		t.Fatalf("a finding reached the prompt unsanitized: %s", got)
 	}
-	if !strings.Contains(got, "an input") || !strings.Contains(got, "a result") {
-		t.Fatalf("the fixer lost the concrete failure: %s", got)
+	if !strings.Contains(got, "the defect") {
+		t.Fatalf("the fixer lost the finding: %s", got)
 	}
 }
 
@@ -574,8 +555,8 @@ func TestReviewLoop_ARepairRoundIsGivenOnlyTheRepairsChange(t *testing.T) {
 		repairScopeMarker,
 		"f-1: feature.txt:1: selected defect",
 		"closed_findings",
-		"failing_input",
-		"wrong_result",
+		`A new finding blocks this run only at severity "error" on a line this repair changed.`,
+		"anchor the finding at the changed line that causes the break",
 		"still describe the whole branch",
 		`set risk_level to "high"`,
 	} {
@@ -604,7 +585,7 @@ func TestReviewLoop_AFileNoEarlierRoundJudgedIsReadInFull(t *testing.T) {
 			if reviewTurn == 1 {
 				return &agent.Result{Output: []byte(strings.Replace(firstRoundOutput, `["feature.txt","feature2.txt"]`, `["feature.txt"]`, 1))}
 			}
-			return &agent.Result{Output: []byte(fmt.Sprintf(`{"findings":[{"id":"n-1","severity":"warning","file":"feature2.txt","line":1,"description":"first look finds a defect","action":"ask-user"}],"closed_findings":["f-1"],"reviewed_paths":["feature.txt","feature2.txt"],%s}`, cleanRereview))}
+			return &agent.Result{Output: []byte(fmt.Sprintf(`{"findings":[{"id":"n-1","severity":"error","file":"feature2.txt","line":1,"description":"first look finds a defect","action":"ask-user"}],"closed_findings":["f-1"],"reviewed_paths":["feature.txt","feature2.txt"],%s}`, cleanRereview))}
 		case "review-fix":
 			return repairFirstLine(t, opts)
 		default:
@@ -650,17 +631,51 @@ func TestReviewLoop_AFindingOutsideTheRepairIsRecordedWithoutParking(t *testing.
 	}
 }
 
-func TestReviewLoop_AFindingNamingAConcreteFailureOutsideTheRepairStillBlocks(t *testing.T) {
-	mock := scriptedRepairRound(t, fmt.Sprintf(`{"findings":[{"id":"n-1","severity":"error","file":"feature2.txt","line":1,"description":"a real defect","action":"auto-fix","failing_input":"an empty name","wrong_result":"the record is saved with no owner"}],"closed_findings":["f-1"],"reviewed_paths":["feature.txt"],%s}`, cleanRereview))
-	exec, database, run, repo, workDir := longFeatureHarness(t, mock)
-
-	parked := reviewParkedOn(t, exec, database, run, repo, workDir)
-
-	if len(parked.Items) != 1 || parked.Items[0].Description != "a real defect" {
-		t.Fatalf("parked items = %+v, want the concrete finding blocking", parked.Items)
+// A repair round raises a new blocking finding only at error severity on a
+// line the repair changed (issue #517). The repair rewrites feature.txt line 1,
+// so its hunk spans lines 1 to 4, and feature2.txt is outside it.
+func TestReviewLoop_ARepairRoundBlocksOnlyOnAnErrorInTheRepairsLines(t *testing.T) {
+	cases := []struct {
+		name         string
+		finding      string
+		wantBlocking bool
+	}{
+		{
+			name:    "an ask-user error outside the repair is a follow-up",
+			finding: `{"id":"n-1","severity":"error","file":"feature2.txt","line":1,"description":"a decision for later","action":"ask-user"}`,
+		},
+		{
+			name:    "a warning on a line the repair changed is a follow-up",
+			finding: `{"id":"n-1","severity":"warning","file":"feature.txt","line":1,"description":"a decision for later","action":"ask-user"}`,
+		},
+		{
+			name:         "an error on a line the repair changed blocks",
+			finding:      `{"id":"n-1","severity":"error","file":"feature.txt","line":2,"description":"a decision for later","action":"ask-user"}`,
+			wantBlocking: true,
+		},
 	}
-	if len(parked.FollowUps) != 0 {
-		t.Fatalf("follow-ups = %+v, want none", parked.FollowUps)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := scriptedRepairRound(t, fmt.Sprintf(`{"findings":[%s],"closed_findings":["f-1"],"reviewed_paths":["feature.txt"],%s}`, tc.finding, cleanRereview))
+			exec, database, run, repo, workDir := longFeatureHarness(t, mock)
+
+			if tc.wantBlocking {
+				parked := reviewParkedOn(t, exec, database, run, repo, workDir)
+				isBlocking := false
+				for _, finding := range parked.Items {
+					isBlocking = isBlocking || finding.Description == "a decision for later"
+				}
+				if !isBlocking || len(parked.FollowUps) != 0 {
+					t.Fatalf("parked findings = %+v, want the finding blocking", parked)
+				}
+				return
+			}
+			executeWithoutAPark(t, exec, run, repo, workDir)
+			_, _, record := lastReviewRound(t, database, run)
+			if len(record.Items) != 0 || len(record.FollowUps) != 1 || record.FollowUps[0].Description != "a decision for later" {
+				t.Fatalf("rereview record = %+v, want the finding recorded as a follow-up", record)
+			}
+		})
 	}
 }
 

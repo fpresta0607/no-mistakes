@@ -2059,6 +2059,21 @@ rounds:
 		// selection and for the verification below. effectiveFindings is what
 		// the gate, the persisted findings, and the stats all decide on.
 		roundFindings := outcome.Findings
+		if carryFindings && outstandingFindings != "" {
+			// A finding a person declined stays settled while the code it
+			// names is unchanged (issue #499). The review step leaves out a
+			// report of it, and this leaves out the copy the outstanding set
+			// carries.
+			earlierRounds, roundsErr := e.db.GetRoundsByStep(sr.ID)
+			if roundsErr != nil {
+				return false, "", fmt.Errorf("read earlier Review rounds: %w", roundsErr)
+			}
+			var dropped []string
+			outstandingFindings, dropped = dropSettledFindingsJSON(outstandingFindings, SettledReviewFindings(ctx, workDir, reviewApprovedHeadSHA, earlierRounds))
+			if len(dropped) > 0 {
+				writeLog(SettledFindingsMessage(dropped))
+			}
+		}
 		effectiveFindings := roundFindings
 		if carryFindings {
 			// This round is the verification round for the selection the
