@@ -135,6 +135,44 @@ func TestPRStep_ConnectionErrorRetriesAreBoundedThenPark(t *testing.T) {
 	}
 }
 
+// gh auth status fails during an outage too, and that is not a missing login:
+// the step parks, with or without --closes, instead of skipping publication or
+// refusing the skip (issue #424).
+func TestPRStep_AuthStatusOutageParksInsteadOfSkipping(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		refs []string
+	}{
+		{name: "without closes"},
+		{name: "with closes", refs: []string{"42"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			dir, baseSHA, headSHA := setupGitRepo(t)
+			sctx := newTestContextWithDBRecords(t, &mockAgent{name: "test"}, dir, baseSHA, headSHA, config.Commands{})
+			sctx.Env = append(fakeCIGH(t, "OPEN", `[]`), "FAKE_CLI_AUTH_ERR="+ghDNSFailure)
+			if test.refs != nil {
+				if err := sctx.DB.UpdateRunClosingIssueRefs(sctx.Run.ID, test.refs); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Act
+			outcome, err := (&PRStep{}).Execute(sctx)
+
+			// Assert
+			if err != nil {
+				t.Fatalf("Execute() error = %v, want a park", err)
+			}
+			if outcome == nil || outcome.Skipped || !outcome.NeedsApproval || !pipeline.HasForgeUnavailable(outcome.Findings) || !strings.Contains(outcome.Findings, "error connecting to api.github.com") {
+				t.Fatalf("Execute() outcome = %+v, want an approval park on pr-forge-unavailable naming gh's error", outcome)
+			}
+		})
+	}
+}
+
 // A forge outage that outlasts the step's retries parks the PR step on a
 // notice, and fix runs only that step again on the unchanged pushed head: the
 // run's push binding is untouched and it goes on to CI (issue #424).

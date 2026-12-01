@@ -168,7 +168,7 @@ func (s *PRStep) publish(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 		return &pipeline.StepOutcome{Skipped: true, SkipReason: skipReason}, nil
 	}
 	if err := host.Available(ctx); err != nil {
-		if pluginContractBroken(err) {
+		if pluginContractBroken(err) || errors.Is(err, scm.ErrConnection) {
 			return nil, err
 		}
 		if err := refuseSkipWithClosingIssues(sctx, err.Error()); err != nil {

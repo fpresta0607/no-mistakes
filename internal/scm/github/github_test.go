@@ -2020,6 +2020,43 @@ func TestAvailableWrapsAuthFailureWithStderr(t *testing.T) {
 	}
 }
 
+func TestAvailableMarksAnOutageAsAConnectionFailure(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		stderr       string
+		wantOutage   bool
+		wantContains string
+	}{
+		{"dns failure", "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n", true, "error connecting to api.github.com"},
+		{"server error", "HTTP 503: Service Unavailable (https://api.github.com/graphql)\n", true, "HTTP 503"},
+		{"expired login", "github.com\n  X Failed to log in\n", false, "not authenticated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			host := New(githubTestCmdFactory(map[string]githubTestResponse{
+				"gh auth status": {stderr: tc.stderr, code: 1},
+			}), func() bool { return true }, "", "")
+
+			err := host.Available(context.Background())
+			if err == nil {
+				t.Fatal("Available() error = nil, want failure")
+			}
+			if got := errors.Is(err, scm.ErrConnection); got != tc.wantOutage {
+				t.Fatalf("errors.Is(ErrConnection) = %v, want %v for %v", got, tc.wantOutage, err)
+			}
+			if strings.Contains(err.Error(), "not authenticated") == tc.wantOutage {
+				t.Fatalf("Available() error = %v, not-authenticated wording must appear only for a real auth failure", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantContains) {
+				t.Fatalf("Available() error = %v, want %q", err, tc.wantContains)
+			}
+		})
+	}
+}
+
 type githubTestResponse struct {
 	stdout    string
 	stderr    string
