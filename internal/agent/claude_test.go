@@ -1026,42 +1026,56 @@ func TestClaudeAgent_NonzeroExitStillFailsWhenNativeChildrenMustComplete(t *test
 }
 
 // Issue #1659: a turn whose result is already on stdout must not idle until its
-// budget while background work holds the session open. The 10s context stands
-// in for the step budget; the helper's background work outlasts it.
+// budget while background work holds the session open. The 25s context stands
+// in for the step budget; the helper's 30s background work outlasts it. The
+// bound is the budget itself, not a fixed wall clock (issue #426): a loaded
+// host's process startup and teardown are not what #1659 guards against.
 func TestClaudeAgent_BackgroundWorkAfterResult(t *testing.T) {
 	old := claudeResultGrace
 	claudeResultGrace = 200 * time.Millisecond
 	t.Cleanup(func() { claudeResultGrace = old })
-	run := func(t *testing.T, mode string, requireCompletedChildren bool) (*Result, error, time.Duration) {
+	run := func(t *testing.T, mode string, requireCompletedChildren bool) (*Result, error, bool) {
 		t.Setenv("NM_CLAUDE_STDIN_HELPER", mode)
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		start := time.Now()
 		res, err := newClaudeStdinHelperAgent(t).runOnce(ctx, RunOpts{
 			Prompt:                   "test",
 			CWD:                      t.TempDir(),
 			JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
 			RequireCompletedChildren: requireCompletedChildren,
 		})
-		return res, err, time.Since(start)
+		return res, err, ctx.Err() != nil
 	}
 
 	// Issue #111: the session stays open only on its own queued
 	// notifications, with nothing the agent started still running.
 	t.Run("completed children required keeps the result when nothing it started still runs", func(t *testing.T) {
-		res, err, took := run(t, "result-background-result", true)
+		res, err, isBudgetSpent := run(t, "result-background-result", true)
 		if err != nil {
 			t.Fatalf("err = %v, want the finished result", err)
 		}
 		if string(res.Output) != `{"ok":true}` {
 			t.Fatalf("output = %s, want the first result", res.Output)
 		}
-		if took > 5*time.Second {
-			t.Fatalf("took %s, want the result after a short grace", took)
+		if isBudgetSpent {
+			t.Fatal("budget spent, want the result after a short grace")
+		}
+	})
+	t.Run("completed children required keeps the result when a loaded host is slow to start", func(t *testing.T) {
+		t.Setenv("NM_CLAUDE_STDIN_RESULT_DELAY", "5s")
+		res, err, isBudgetSpent := run(t, "result-background-result", true)
+		if err != nil {
+			t.Fatalf("err = %v, want the finished result", err)
+		}
+		if string(res.Output) != `{"ok":true}` {
+			t.Fatalf("output = %s, want the first result", res.Output)
+		}
+		if isBudgetSpent {
+			t.Fatal("budget spent, want the result after a short grace")
 		}
 	})
 	t.Run("completed children required fails promptly while owned work runs", func(t *testing.T) {
-		_, err, took := run(t, "result-with-background-child", true)
+		_, err, isBudgetSpent := run(t, "result-with-background-child", true)
 		// The probe's last ps call gets only what is left of the settle
 		// window, so a slow runner can refuse on the member the last good
 		// probe saw instead of a finished final probe. Both name the child.
@@ -1074,20 +1088,20 @@ func TestClaudeAgent_BackgroundWorkAfterResult(t *testing.T) {
 		if !errors.Is(err, ErrCompletionUnverified) {
 			t.Fatalf("err = %v, want it to match ErrCompletionUnverified", err)
 		}
-		if took > 5*time.Second {
-			t.Fatalf("took %s, want a prompt failure inside the budget", took)
+		if isBudgetSpent {
+			t.Fatal("budget spent, want a prompt failure inside the budget")
 		}
 	})
 	t.Run("otherwise ends on the result", func(t *testing.T) {
-		res, err, took := run(t, "result-background-result", false)
+		res, err, isBudgetSpent := run(t, "result-background-result", false)
 		if err != nil {
 			t.Fatalf("err = %v, want the finished result", err)
 		}
 		if string(res.Output) != `{"ok":true}` {
 			t.Fatalf("output = %s, want the first result", res.Output)
 		}
-		if took > 5*time.Second {
-			t.Fatalf("took %s, want the result after a short grace", took)
+		if isBudgetSpent {
+			t.Fatal("budget spent, want the result after a short grace")
 		}
 	})
 }
@@ -1274,6 +1288,10 @@ func TestClaudeStdinHelper(t *testing.T) {
 	case "result-background-result":
 		// Replays issue #1659's captured stream: a result, background work that
 		// holds the session open, a second result once that work ends, then EOF.
+		if v := os.Getenv("NM_CLAUDE_STDIN_RESULT_DELAY"); v != "" {
+			delay, _ := time.ParseDuration(v)
+			time.Sleep(delay)
+		}
 		emitClaudeHelperResult()
 		time.Sleep(30 * time.Second)
 		_, _ = io.WriteString(os.Stdout, `{"type":"system","subtype":"task_notification","session_id":"helper-session"}`+"\n")
