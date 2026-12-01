@@ -188,11 +188,6 @@ func (h *Host) Available(ctx context.Context) error {
 		}
 		detail := strings.TrimSpace(stderr.String())
 		if detail != "" {
-			// An outage fails the auth probe too; report it as one so the PR step
-			// parks instead of skipping over what looks like a login problem.
-			if failure := ghFailure("gh auth status", detail, err); errors.Is(failure, scm.ErrConnection) {
-				return failure
-			}
 			return fmt.Errorf("gh CLI is not authenticated: %s: %w", detail, err)
 		}
 		return fmt.Errorf("gh CLI is not authenticated: %w", err)
@@ -275,8 +270,7 @@ func stdoutOnly(cmd *exec.Cmd) (out []byte, detail string, err error) {
 // "check your internet connection or https://githubstatus.com", and passes Go's
 // transport errors and GitHub's own error messages through verbatim. gh exits 1
 // for these as for any other failure, so its message is the only signal (issues
-// #291 and #424). Available classifies its `gh auth status` probe the same way,
-// because an outage fails that too.
+// #291 and #424).
 var ghConnectionFailures = []string{
 	"error connecting to ",
 	"connection reset by peer",
