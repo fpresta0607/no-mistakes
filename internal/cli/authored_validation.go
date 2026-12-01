@@ -61,7 +61,7 @@ func newValidationAdmissionCmd(isTerminal bool) *cobra.Command {
 				return emitError(command, 1, "admission file repository differs from the invoking repository")
 			}
 			var result ipc.ValidateAuthoredResult
-			if err := environment.client.CallWithContext(command.Context(), ipc.MethodValidateAuthored, &ipc.ValidateAuthoredParams{Request: *request, CallerDir: directory}, &result, 2*time.Minute); err != nil {
+			if err := environment.client.CallWithContext(command.Context(), ipc.MethodValidateAuthored, &ipc.ValidateAuthoredParams{Request: *request, CallerDir: directory}, &result, ipc.ValidateAuthoredTimeout); err != nil {
 				return emitError(command, 1, fmt.Sprintf("authored admission refused: %v", err), "Preserve the declared source and predecessor; inspect axi status before changing the admission request")
 			}
 			if result.Family == nil || result.Family.PredecessorID != request.PredecessorID || result.Family.ControllerPolicy != request.ControllerPolicy || result.Family.PolicyOrigin != "controller_assertion" || result.Family.HistoricalSourceCompleteness != "unknown" || result.Family.HasChildRepairs || result.Receipt.RunID == "" || result.Receipt.RunID == request.PredecessorID || result.Receipt.Branch != request.Branch || result.Receipt.SubmittedHeadSHA != request.CandidateSHA || result.Receipt.HeadSHA != request.CandidateSHA || result.Receipt.ValidationGeneration != request.SuccessorGeneration() || result.Receipt.IntentDigest != request.IntentDigest || result.Receipt.LaunchNonce == request.LaunchNonce {

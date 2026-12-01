@@ -1,10 +1,20 @@
 package ipc
 
 import (
+	"time"
+
 	"github.com/kunchenguid/no-mistakes/internal/authoredvalidation"
 )
 
 const MethodValidateAuthored = "validate_authored"
+
+// ValidateAuthoredTimeout is how long a client waits for an authored admission.
+// The daemon bounds each stage of an admission on its own, and on a daemon whose
+// git calls are slowed by its other runs the stages together have taken several
+// minutes (#509), so the client waits for them rather than for one stage. The
+// daemon gives up one second before this deadline, so its refusal naming the
+// stage still reaches the client.
+const ValidateAuthoredTimeout = 15 * time.Minute
 
 type ValidateAuthoredParams struct {
 	Request   authoredvalidation.Request `json:"request"`

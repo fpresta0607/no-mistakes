@@ -149,7 +149,7 @@ func TestAuthoredAdmissionTracksItsOwnTelemetryTrigger(t *testing.T) {
 // that spent the time (#167). The error names the stage the deadline passed in.
 // The wait itself ignored the deadline, so on a busy daemon whose branch lock
 // or run manager lock was held the admission stayed blocked long after its
-// client gave up (#337). It now gives up when its deadline passes.
+// client gave up (#337). It now gives up when the wait's own stage budget passes.
 func TestAuthoredAdmissionDeadlineNamesTheStageThatSpentIt(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -168,9 +168,9 @@ func TestAuthoredAdmissionDeadlineNamesTheStageThatSpentIt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			originalTimeout := authoredAdmissionTimeout
-			authoredAdmissionTimeout = 200 * time.Millisecond
-			t.Cleanup(func() { authoredAdmissionTimeout = originalTimeout })
+			originalTimeout := authoredStageTimeout
+			authoredStageTimeout = 200 * time.Millisecond
+			t.Cleanup(func() { authoredStageTimeout = originalTimeout })
 			before, err := database.GetRunsByRepo(repo.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -179,7 +179,7 @@ func TestAuthoredAdmissionDeadlineNamesTheStageThatSpentIt(t *testing.T) {
 			held.Lock()
 			released := make(chan struct{})
 			go func() {
-				time.Sleep(20 * authoredAdmissionTimeout)
+				time.Sleep(20 * authoredStageTimeout)
 				held.Unlock()
 				close(released)
 			}()
@@ -191,10 +191,10 @@ func TestAuthoredAdmissionDeadlineNamesTheStageThatSpentIt(t *testing.T) {
 			elapsed := time.Since(started)
 
 			// Assert
-			if elapsed >= 10*authoredAdmissionTimeout {
-				t.Fatalf("admission waited %s behind the held %s, far past its %s deadline", elapsed.Round(time.Millisecond), test.name, authoredAdmissionTimeout)
+			if elapsed >= 10*authoredStageTimeout {
+				t.Fatalf("admission waited %s behind the held %s, far past its %s deadline", elapsed.Round(time.Millisecond), test.name, authoredStageTimeout)
 			}
-			if err == nil || !strings.Contains(err.Error(), "ran out of its 200ms deadline while waiting for the branch lock") || !errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "deadline exceeded") {
+			if err == nil || !strings.Contains(err.Error(), "ran out of its 200ms stage budget while waiting for the branch lock") || !errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "deadline exceeded") {
 				t.Fatalf("admission deadline error = %v, want it to name the lock wait", err)
 			}
 			<-released
@@ -217,9 +217,166 @@ func TestAuthoredAdmissionDeadlineNamesTheStageThatSpentIt(t *testing.T) {
 	}
 }
 
+// On a daemon serving several runs, waiting for the branch and the git work of
+// each stage are all slower, and one deadline for the whole admission was spent
+// before its last stages ran, so no admission there could finish (#509). Each
+// stage now has its own budget: an admission whose stages each finish within
+// theirs completes, however long they take together.
+func TestAuthoredAdmissionOnABusyDaemonCompletesWhenEachStageFitsItsBudget(t *testing.T) {
+	// Arrange
+	manager, database, _, request, gate := authoredAdmissionFixture(t, func() []pipeline.Step {
+		return []pipeline.Step{&mockPassStep{name: types.StepReview}}
+	})
+	originalTimeout := authoredStageTimeout
+	authoredStageTimeout = 6 * time.Second
+	t.Cleanup(func() { authoredStageTimeout = originalTimeout })
+	busy := authoredStageTimeout / 2
+	hooks := filepath.Join(gate, "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	slowCheckout := fmt.Sprintf("#!/bin/sh\nsleep %d\n", int(busy.Seconds()))
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(slowCheckout), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	branchLock := manager.branchMutex(request.Request.RepoID, request.Request.Branch)
+	branchLock.Lock()
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		time.Sleep(busy)
+		branchLock.Unlock()
+	}()
+	t.Cleanup(func() { <-released })
+
+	// Act
+	started := time.Now()
+	result, err := manager.validateAuthored(context.Background(), request, os.Getpid())
+	elapsed := time.Since(started)
+
+	// Assert
+	if err != nil || result == nil || !result.Started {
+		t.Fatalf("busy-daemon admission was refused after %s: %+v %v", elapsed.Round(time.Millisecond), result, err)
+	}
+	if elapsed <= authoredStageTimeout {
+		t.Fatalf("admission took %s, within one %s budget, so it did not exercise a busy daemon", elapsed.Round(time.Millisecond), authoredStageTimeout)
+	}
+	child := waitForRunTerminalState(t, database, result.Receipt.RunID)
+	if child.Status != types.RunCompleted {
+		t.Fatalf("busy-daemon admission's child status = %s", child.Status)
+	}
+}
+
+// A git child can hang outright on a loaded host (#509). Its stage's budget
+// ends it, so it holds the admission for that one stage and the refusal names
+// the stage, with no caller deadline needed.
+func TestAuthoredAdmissionHungGitHoldsItOnlyForItsStageBudget(t *testing.T) {
+	// Arrange
+	manager, database, repo, request, gate := authoredAdmissionFixture(t, nil)
+	originalTimeout := authoredStageTimeout
+	authoredStageTimeout = 5 * time.Second
+	t.Cleanup(func() { authoredStageTimeout = originalTimeout })
+	markers := t.TempDir()
+	entered, block := filepath.Join(markers, "entered"), filepath.Join(markers, "block")
+	if err := os.WriteFile(block, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(block) })
+	hooks := filepath.Join(gate, "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hang := "#!/bin/sh\n: > '" + filepath.ToSlash(entered) + "'\nwhile [ -e '" + filepath.ToSlash(block) + "' ]; do sleep 0.05; done\n"
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(hang), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Act
+	started := time.Now()
+	_, err := manager.validateAuthored(context.Background(), request, os.Getpid())
+	elapsed := time.Since(started)
+
+	// Assert
+	if _, statErr := os.Stat(entered); statErr != nil {
+		t.Fatalf("the gate's post-checkout hook never ran, so no git call hung: %v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "ran out of its 5s stage budget while accepting the admission and preparing its worktree") {
+		t.Fatalf("admission error = %v, want the hung stage's budget named", err)
+	}
+	if elapsed >= 4*authoredStageTimeout {
+		t.Fatalf("a hung git held the admission for %s, past its %s stage budget", elapsed.Round(time.Millisecond), authoredStageTimeout)
+	}
+	runs, err := database.GetRunsByRepo(repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range runs {
+		if run.Status == types.RunPending {
+			t.Fatalf("run %s stayed pending after its worktree setup hung (#250)", run.ID)
+		}
+	}
+}
+
+// A failed read of either URL that binds the trusted source used to be reported
+// as "trusted source repository differs from the registered repository", so a
+// deadline that ran out inside the read sent the operator looking for a
+// registration change that never happened (#509). The read's own error is
+// reported instead, naming the read, its stage and how long that stage ran.
+func TestAuthoredAdmissionReportsATrustedSourceReadFailureAsItself(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		read string
+	}{
+		{name: "gate origin URL", read: "read the gate's origin URL"},
+		{name: "registered repository URL", read: "resolve the registered repository URL"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Arrange
+			manager, database, repo, request, _ := authoredAdmissionFixture(t, nil)
+			ctx := newExpirableContext()
+			readGateOrigin, readRegisteredSource := authoredGateOriginURLs, authoredRegisteredSourceURL
+			t.Cleanup(func() { authoredGateOriginURLs, authoredRegisteredSourceURL = readGateOrigin, readRegisteredSource })
+			runOutOfTime := func(readCtx context.Context) error {
+				ctx.expire()
+				<-readCtx.Done()
+				return fmt.Errorf("git read: %w", readCtx.Err())
+			}
+			if test.name == "gate origin URL" {
+				authoredGateOriginURLs = func(readCtx context.Context, _, _ string) ([]string, error) { return nil, runOutOfTime(readCtx) }
+			} else {
+				authoredRegisteredSourceURL = func(readCtx context.Context, _, _ string) (string, error) { return "", runOutOfTime(readCtx) }
+			}
+
+			// Act
+			_, err := manager.validateAuthored(ctx, request, os.Getpid())
+
+			// Assert
+			if err == nil {
+				t.Fatal("admission succeeded although its trusted source could not be read")
+			}
+			message := err.Error()
+			if strings.Contains(message, "differs from the registered repository") {
+				t.Fatalf("admission error = %q, want the read's own error, not a repository mismatch", message)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("admission error = %q, want it to wrap the deadline the read ran out of", message)
+			}
+			for _, want := range []string{test.read, "while fetching the trusted default branch", "into that stage"} {
+				if !strings.Contains(message, want) {
+					t.Fatalf("admission error = %q, want it to name %q", message, want)
+				}
+			}
+			runs, err := database.GetRunsByRepo(repo.ID)
+			if err != nil || len(runs) != 1 {
+				t.Fatalf("a refused admission created runs: %d %v", len(runs), err)
+			}
+		})
+	}
+}
+
 // expirableContext is a parent context whose deadline passes when the test
-// says so. Its first deadline is earlier than authoredAdmissionTimeout, so the
-// admission's own WithTimeout keeps this deadline and its expiry.
+// says so. Its first deadline is earlier than authoredStageTimeout, so each
+// stage's own WithTimeout keeps this deadline and its expiry.
 type expirableContext struct {
 	context.Context
 	deadline atomic.Pointer[time.Time]

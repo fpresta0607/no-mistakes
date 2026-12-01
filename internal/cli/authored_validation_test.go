@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	toon "github.com/toon-format/toon-go"
@@ -16,6 +21,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/launchassert"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -35,6 +41,58 @@ func TestAuthoredValidationHasAnExplicitGuardedAdmissionCommand(t *testing.T) {
 		if command.Flags().Lookup(forbidden) != nil {
 			t.Errorf("authored admission must not expose %s", forbidden)
 		}
+	}
+}
+
+// The command used to wait two minutes for an admission whose stages each have
+// their own budget, so on a busy daemon it hung up while the stages still ran
+// (#509). It now asks the daemon for the whole admission's wait.
+func TestAuthoredValidationWaitsForEveryStageOfTheAdmission(t *testing.T) {
+	// Arrange
+	deadlines := make(chan time.Time, 1)
+	fixture := newAxiTimeoutFixture(t, axiTimeoutOpts{validateAuthored: func(ctx context.Context, _ json.RawMessage) (interface{}, error) {
+		deadline, _ := ipc.RequestDeadline(ctx)
+		deadlines <- deadline
+		return nil, errors.New("fixture refusal")
+	}})
+	p, err := paths.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := db.Open(p.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos, err := database.GetRepos()
+	if closeErr := database.Close(); err != nil || closeErr != nil || len(repos) != 1 {
+		t.Fatalf("registered repositories = %d: %v %v", len(repos), err, closeErr)
+	}
+	caller, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("a", 64)
+	admission, err := json.Marshal(authoredvalidation.Request{PredecessorID: "predecessor", SnapshotDigest: digest, RepoID: repos[0].ID, Branch: "feature/timeout", CallerDir: caller,
+		CandidateSHA: fixture.head, CandidateTree: strings.Repeat("b", 40), LaunchNonce: "nonce", ValidationGeneration: "generation", IntentDigest: digest,
+		ControllerPolicy: authoredvalidation.ControllerPolicy{SHA256: digest, Class: "ordinary", ReviewCycles: 2}, LaunchAssertion: cliLaunchExpectation(), HistoricalSourceCompleteness: "unknown", Reason: "validate the authored candidate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admissionFile := filepath.Join(t.TempDir(), "admission.json")
+	if err := os.WriteFile(admissionFile, admission, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Act
+	sent := time.Now()
+	output, err := executeCmd("axi", "validate-authored", "--admission-file", admissionFile)
+
+	// Assert
+	if err == nil || !strings.Contains(output, "fixture refusal") {
+		t.Fatalf("admission did not reach the daemon's refusal: %v\n%s", err, output)
+	}
+	if wait := (<-deadlines).Sub(sent); wait < ipc.ValidateAuthoredTimeout-time.Minute {
+		t.Fatalf("the command waits %s for the admission, want about %s for every stage", wait.Round(time.Second), ipc.ValidateAuthoredTimeout)
 	}
 }
 
