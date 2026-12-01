@@ -165,7 +165,9 @@ func TerminateShellCommandGroup(cmd *exec.Cmd) {
 // error can identify what refused to exit; it is empty when nothing nameable
 // survived. A probe that fails after earlier probes saw members still returns
 // those last-observed members, since the probe's error refuses completion
-// without identifying anyone.
+// without identifying anyone. The one exception is a later probe that hits its
+// deadline after the window itself has ended: it was starved of time by the
+// window, not broken, so the last good snapshot's verdict stands (issue #455).
 func ShellCommandGroupActive(cmd *exec.Cmd, window time.Duration) (active bool, detail string, err error) {
 	return shellCommandGroupActive(cmd, window, shellCommandGroupPS)
 }
@@ -188,6 +190,12 @@ func shellCommandGroupActive(cmd *exec.Cmd, window time.Duration, ps func(contex
 			lastMembers = members
 		}
 		if err != nil {
+			// A later probe only exists after a good snapshot that saw live
+			// members. If the window ended while it ran, that snapshot is the
+			// verdict, as when the window ends during the sleep below.
+			if !first && errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(deadline) {
+				return true, formatGroupMembers(lastMembers), nil
+			}
 			return live, formatGroupMembers(lastMembers), err
 		}
 		if !live || !time.Now().Before(deadline) {
