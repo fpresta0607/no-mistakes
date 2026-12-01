@@ -589,7 +589,7 @@ Risk assessment (after listing all findings):
 	if err != nil {
 		return nil, err
 	}
-	dropSettledFindings(sctx.Log, &findings, settled)
+	dropSettledFindings(sctx, reviewTargetSHA, &findings, settled)
 	needsApproval := hasBlockingFindings(findings.Items)
 	if !needsApproval && !reviewedPathsCoverReviewable(findings.ReviewedPaths, reviewable) {
 		// A clean round certifies the whole head, so it is held to a positive
@@ -616,7 +616,7 @@ Risk assessment (after listing all findings):
 			return nil, err
 		}
 		findings = completed
-		dropSettledFindings(sctx.Log, &findings, settled)
+		dropSettledFindings(sctx, reviewTargetSHA, &findings, settled)
 		needsApproval = hasBlockingFindings(findings.Items)
 		if !needsApproval && !reviewedPathsCoverReviewable(findings.ReviewedPaths, reviewable) {
 			sctx.Log(uncoveredReviewMessage(findings.ReviewedPaths, reviewable))

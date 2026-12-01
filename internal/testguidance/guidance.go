@@ -54,6 +54,8 @@ independent oracle: they only check their own mocks, compare a result to itself,
 or copy the implementation's expected-value rule without an independent
 contract. Name the public behavior, the oracle's source, and a plausible wrong
 behavior an in-scope replacement would reject.
+Give each of these test-quality findings severity "error", so it holds the run
+until the test is removed or made semantic.
 `
 
 // LateRepairPrompt prepends Rule only to centrally classified late-repair

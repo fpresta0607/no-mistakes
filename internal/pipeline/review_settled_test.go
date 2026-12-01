@@ -40,6 +40,26 @@ func settledTestRepo(t *testing.T) (string, string, string) {
 	return dir, declinedHead, gitOutput(t, dir, "rev-parse", "HEAD")
 }
 
+// settledTestHistory commits each version of b.go in turn and returns the
+// repository and the head of each commit.
+func settledTestHistory(t *testing.T, versions ...[]string) (string, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	initGitRepo(t, dir)
+	var heads []string
+	for _, lines := range versions {
+		writeTestFile(t, dir, "b.go", strings.Join(lines, "\n")+"\n")
+		execGit(t, dir, "add", ".")
+		execGit(t, dir, "commit", "-m", "version")
+		heads = append(heads, gitOutput(t, dir, "rev-parse", "HEAD"))
+	}
+	return dir, heads
+}
+
+func settledTestLineList(count int) []string {
+	return strings.Split(strings.TrimSuffix(settledTestLines(count, nil), "\n"), "\n")
+}
+
 func declinedRound(t *testing.T, head, source string, selected []string, items ...types.Finding) *db.StepRound {
 	t.Helper()
 	findings, err := types.MarshalFindingsJSON(types.Findings{Items: items})
@@ -81,6 +101,8 @@ func TestSettledReviewFindings(t *testing.T) {
 		{name: "a question is settled by its answer", finding: types.Finding{ID: "question-q1", Severity: "warning", File: "b.go", Line: 5, Description: "d", Category: types.FindingCategoryReviewQuestion}},
 		{name: "the pipeline's own selection decides nothing", finding: types.Finding{ID: "d", Severity: "error", File: "b.go", Line: 5, Description: "d"}, source: db.RoundSelectionSourceAutoFix},
 		{name: "a head that did not move", finding: types.Finding{ID: "d", Severity: "error", File: "a.go", Line: 20, Description: "d"}, head: declinedHead, want: true},
+		{name: "a path that names no file at a head that did not move", finding: types.Finding{ID: "d", Severity: "error", File: "src/b.go", Line: 5, Description: "d"}, head: declinedHead},
+		{name: "a line past the end of its file at a head that did not move", finding: types.Finding{ID: "d", Severity: "error", File: "b.go", Line: 40, Description: "d"}, head: declinedHead},
 		{name: "an unknown head leaves it outstanding", finding: types.Finding{ID: "d", Severity: "error", File: "b.go", Line: 5, Description: "d"}, head: "0123456789abcdef0123456789abcdef01234567"},
 	}
 	for _, tc := range cases {
@@ -102,9 +124,9 @@ func TestSettledReviewFindings(t *testing.T) {
 
 			got := SettledReviewFindings(context.Background(), dir, current, rounds)
 
-			want := []types.Finding(nil)
+			want := []SettledFinding(nil)
 			if tc.want {
-				want = []types.Finding{tc.finding}
+				want = []SettledFinding{{Finding: tc.finding, Since: declinedHead}}
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("settled = %+v, want %+v", got, want)
@@ -129,24 +151,147 @@ func TestSettledReviewFindingsNeverSettlesAFindingChosenToFix(t *testing.T) {
 	}
 }
 
-// Two findings may say the same thing at two lines of one file. When the
-// person chose one and declined the other, a report of the chosen one could
-// match the declined one as moved, so the declined one settles nothing.
+// Two findings may say the same thing at two lines of one file. When one was
+// chosen to fix, by the person or by auto-fix, and the person declined the
+// other, a report of the chosen one could match the declined one as moved, so
+// the declined one settles nothing.
 func TestSettledReviewFindingsNeverSettlesATwinOfAChosenFinding(t *testing.T) {
 	t.Parallel()
 	dir, declinedHead, head := settledTestRepo(t)
 	chosen := types.Finding{ID: "c", Severity: "error", File: "b.go", Line: 5, Description: "same words"}
 	twin := types.Finding{ID: "t", Severity: "error", File: "b.go", Line: 25, Description: "same words"}
-	rounds := []*db.StepRound{declinedRound(t, declinedHead, db.RoundSelectionSourceUser, []string{"c"}, chosen, twin)}
+	cases := []struct {
+		name   string
+		rounds []*db.StepRound
+	}{
+		{name: "chosen by the person", rounds: []*db.StepRound{declinedRound(t, declinedHead, db.RoundSelectionSourceUser, []string{"c"}, chosen, twin)}},
+		{name: "chosen by auto-fix, then both declined", rounds: []*db.StepRound{
+			declinedRound(t, declinedHead, db.RoundSelectionSourceAutoFix, []string{"c"}, chosen, twin),
+			declinedRound(t, head, db.RoundSelectionSourceUserDeclined, []string{}, chosen, twin),
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	if got := SettledReviewFindings(context.Background(), dir, head, rounds); len(got) != 0 {
-		t.Fatalf("settled = %+v, want none", got)
+			got := SettledReviewFindings(context.Background(), dir, head, tc.rounds)
+
+			if len(got) != 0 {
+				t.Fatalf("settled = %+v, want none", got)
+			}
+		})
+	}
+}
+
+// A round records the outstanding set, where a carried finding keeps the line
+// it was reported at. Its code is compared from the head of the round that
+// last reported it: a decline at a later head neither pairs that line with
+// the later head nor, once the finding left the set and was reported again,
+// reaches back past that report.
+func TestSettledReviewFindingsDiffsFromTheRoundThatLastReportedIt(t *testing.T) {
+	t.Parallel()
+	original := settledTestLineList(60)
+	moved := append([]string{}, original[:5]...)
+	for line := 1; line <= 10; line++ {
+		moved = append(moved, "inserted "+strings.Repeat("y", line))
+	}
+	moved = append(moved, original[5:]...)
+	moved[47] = "reworked beside the declined line"
+	rewritten := append([]string{}, moved...)
+	rewritten[49] = "the declined line, rewritten"
+	edited := append([]string{}, rewritten...)
+	edited[0] = "the first line, edited"
+	// The declined finding names line 40 of the first head. The second head
+	// inserts ten lines above it and reworks line 38, which moves its code to
+	// line 50; the third head rewrites that line; the fourth edits line 1.
+	dir, heads := settledTestHistory(t, original, moved, rewritten, edited)
+	declined := types.Finding{ID: "f", Severity: "error", File: "b.go", Line: 40, Description: "declined"}
+	chosen := func(id string) types.Finding {
+		return types.Finding{ID: id, Severity: "error", File: "a.go", Line: 1, Description: "chosen " + id}
+	}
+	cases := []struct {
+		name   string
+		rounds []*db.StepRound
+		head   string
+		want   []SettledFinding
+	}{
+		{
+			name: "carried into a later gate with its first head's line, then its code rewritten",
+			rounds: []*db.StepRound{
+				declinedRound(t, heads[0], db.RoundSelectionSourceUser, []string{"x"}, chosen("x"), declined),
+				declinedRound(t, heads[1], db.RoundSelectionSourceUser, []string{"b"}, declined, chosen("b")),
+			},
+			head: heads[2],
+		},
+		{
+			name: "reported again after it left the outstanding set, then its code left alone",
+			rounds: []*db.StepRound{
+				declinedRound(t, heads[0], db.RoundSelectionSourceUser, []string{"x"}, chosen("x"), declined),
+				declinedRound(t, heads[1], "", nil, chosen("x")),
+				declinedRound(t, heads[2], db.RoundSelectionSourceUser, []string{"y"}, declined, chosen("y")),
+			},
+			head: heads[3],
+			want: []SettledFinding{{Finding: declined, Since: heads[2]}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := SettledReviewFindings(context.Background(), dir, tc.head, tc.rounds)
+
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("settled = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A report at head of a settled finding is left out only when its own line
+// at head lies in code unchanged since the decline. A finding in the same
+// words on a line the repair added is a new finding and stays.
+func TestWithoutSettledFindings(t *testing.T) {
+	t.Parallel()
+	original := settledTestLineList(60)
+	added := append([]string{}, original[:2]...)
+	added = append(added, "added 1", "added 2", "added 3", "added 4")
+	added = append(added, original[2:]...)
+	// The repair adds lines 3 to 6, which moves the declined finding's code
+	// from line 50 to line 54.
+	dir, heads := settledTestHistory(t, original, added)
+	declined := types.Finding{ID: "t", Severity: "error", File: "b.go", Line: 50, Description: "same words"}
+	fix := types.Finding{ID: "x", Severity: "error", File: "a.go", Line: 1, Description: "chosen"}
+	settled := SettledReviewFindings(context.Background(), dir, heads[1], []*db.StepRound{declinedRound(t, heads[0], db.RoundSelectionSourceUser, []string{"x"}, fix, declined)})
+	if len(settled) != 1 {
+		t.Fatalf("settled = %+v, want the declined finding", settled)
+	}
+	cases := []struct {
+		name        string
+		item        types.Finding
+		wantDropped bool
+	}{
+		{name: "the declined finding moved with its unchanged code", item: types.Finding{ID: "review-2", Severity: "error", File: "b.go", Line: 54, Description: "same words"}, wantDropped: true},
+		{name: "the same words on a line the repair added", item: types.Finding{ID: "review-2", Severity: "error", File: "b.go", Line: 5, Description: "same words"}},
+		{name: "the same words past the end of the file", item: types.Finding{ID: "review-2", Severity: "error", File: "b.go", Line: 80, Description: "same words"}},
+		{name: "other words at the declined finding's code", item: types.Finding{ID: "review-2", Severity: "error", File: "b.go", Line: 54, Description: "other words"}},
+		{name: "a question in the same words", item: types.Finding{ID: "question-q1", Severity: "error", File: "b.go", Line: 54, Description: "same words", Category: types.FindingCategoryReviewQuestion}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			kept, dropped := WithoutSettledFindings(context.Background(), dir, heads[1], []types.Finding{tc.item}, settled)
+
+			if isDropped := len(dropped) == 1 && len(kept) == 0; isDropped != tc.wantDropped {
+				t.Fatalf("kept %+v, dropped %v; want dropped = %v", kept, dropped, tc.wantDropped)
+			}
+		})
 	}
 }
 
 func TestDropSettledFindingsJSON(t *testing.T) {
 	t.Parallel()
-	settled := []types.Finding{{ID: "d", Severity: "error", File: "b.go", Line: 5, Description: "declined"}}
+	settled := []SettledFinding{{Finding: types.Finding{ID: "d", Severity: "error", File: "b.go", Line: 5, Description: "declined"}, Since: "declined-head"}}
 	cases := []struct {
 		name        string
 		items       []types.Finding
@@ -154,7 +299,8 @@ func TestDropSettledFindingsJSON(t *testing.T) {
 		wantKept    []string
 	}{
 		{name: "carried under its own id", items: []types.Finding{{ID: "d", Severity: "error", File: "b.go", Line: 5, Description: "declined", Action: types.ActionAskUser}}, wantDropped: []string{"d"}},
-		{name: "reported again under another id and line", items: []types.Finding{{ID: "review-4", Severity: "error", File: "b.go", Line: 9, Description: "declined"}}, wantDropped: []string{"review-4"}},
+		{name: "carried under another id", items: []types.Finding{{ID: "review-4", Severity: "error", File: "b.go", Line: 5, Description: "declined"}}, wantDropped: []string{"review-4"}},
+		{name: "the same words at another line is another finding", items: []types.Finding{{ID: "review-4", Severity: "error", File: "b.go", Line: 9, Description: "declined"}}, wantKept: []string{"review-4"}},
 		{name: "another finding in the same file", items: []types.Finding{{ID: "d", Severity: "error", File: "b.go", Line: 5, Description: "a new defect"}}, wantKept: []string{"d"}},
 		{name: "a question is never dropped", items: []types.Finding{{ID: "question-q1", Severity: "error", File: "b.go", Line: 5, Description: "declined", Category: types.FindingCategoryReviewQuestion}}, wantKept: []string{"question-q1"}},
 	}

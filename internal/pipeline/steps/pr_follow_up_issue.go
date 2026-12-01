@@ -11,9 +11,10 @@ import (
 
 // fileReviewFollowUpIssue files the run's review follow-ups, every review
 // finding below error severity and every one outside a repair's change, as one
-// issue, which the pull request links (issue #517). A run
-// files at most one, from every review round it recorded, however often the
-// PR step runs, and a run with no follow-ups files none.
+// issue, which the pull request links (issue #517). The issue belongs to the
+// run that recorded the Review rounds, so a run files at most one, from every
+// review round it recorded, however often the PR step runs and however often a
+// retry carries that Review, and a run with no follow-ups files none.
 //
 // The issue publishes the reviewer's text, so it is filed only where the pull
 // request body publishes that text too (pr.publish_intent). The follow-ups
@@ -25,7 +26,12 @@ func fileReviewFollowUpIssue(sctx *pipeline.StepContext, host scm.Host, branch s
 	if !shouldPublishPRIntent(sctx) {
 		return
 	}
-	url, err := sctx.DB.GetRunFollowUpIssueURL(sctx.Run.ID)
+	issueRunID, err := pipeline.ReviewRoundsRunID(sctx.DB, sctx.Run.ID)
+	if err != nil {
+		sctx.Log(fmt.Sprintf("could not read the review follow-up issue (%v), so none is filed", err))
+		return
+	}
+	url, err := sctx.DB.GetRunFollowUpIssueURL(issueRunID)
 	if err != nil {
 		sctx.Log(fmt.Sprintf("could not read the review follow-up issue (%v), so none is filed", err))
 		return
@@ -33,7 +39,7 @@ func fileReviewFollowUpIssue(sctx *pipeline.StepContext, host scm.Host, branch s
 	if url != "" {
 		return
 	}
-	followUps, err := pipeline.RunReviewFollowUps(sctx.DB, sctx.Run.ID)
+	followUps, err := pipeline.RunReviewFollowUps(sctx.DB, issueRunID)
 	if err != nil {
 		sctx.Log(fmt.Sprintf("could not read the review follow-ups (%v), so no follow-up issue is filed", err))
 		return
@@ -46,7 +52,7 @@ func fileReviewFollowUpIssue(sctx *pipeline.StepContext, host scm.Host, branch s
 		sctx.Log(fmt.Sprintf("this forge cannot file issues, so the %d review follow-up(s) stay in the pull request body", len(followUps)))
 		return
 	}
-	isClaimed, err := sctx.DB.ClaimRunFollowUpIssue(sctx.Run.ID)
+	isClaimed, err := sctx.DB.ClaimRunFollowUpIssue(issueRunID)
 	if err != nil {
 		sctx.Log(fmt.Sprintf("could not claim the review follow-up issue (%v), so none is filed", err))
 		return
@@ -71,7 +77,7 @@ func fileReviewFollowUpIssue(sctx *pipeline.StepContext, host scm.Host, branch s
 		return
 	}
 	sctx.Log(fmt.Sprintf("filed %d review follow-up(s) as %s", len(followUps), url))
-	if err := sctx.DB.SetRunFollowUpIssueURL(sctx.Run.ID, url); err != nil {
+	if err := sctx.DB.SetRunFollowUpIssueURL(issueRunID, url); err != nil {
 		sctx.Log(fmt.Sprintf("could not record the review follow-up issue %s (%v), so the pull request body does not link it", url, err))
 	}
 }
@@ -82,7 +88,12 @@ func fileReviewFollowUpIssue(sctx *pipeline.StepContext, host scm.Host, branch s
 // and the command that reads them, with no finding text.
 func reviewFollowUpsSection(sctx *pipeline.StepContext, shouldPublishValidationText bool) string {
 	if shouldPublishValidationText {
-		url, err := sctx.DB.GetRunFollowUpIssueURL(sctx.Run.ID)
+		issueRunID, err := pipeline.ReviewRoundsRunID(sctx.DB, sctx.Run.ID)
+		if err != nil {
+			slog.Warn("failed to read the review follow-up issue for the pipeline summary", "error", err)
+			return ""
+		}
+		url, err := sctx.DB.GetRunFollowUpIssueURL(issueRunID)
 		if err != nil {
 			slog.Warn("failed to read the review follow-up issue for the pipeline summary", "error", err)
 			return ""

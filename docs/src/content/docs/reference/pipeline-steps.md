@@ -59,6 +59,7 @@ They instead require an executable interface or a typed or normalized semantic m
 Reading a file remains valid when that file is itself an owned output or data contract, and deterministic tests may inspect the final emitted agent prompt as a generated interface; model interpretation is reserved for development-only evaluation.
 Tests must also use an independent oracle: an expected result from a specification, worked example, published constant, external contract, or independently justified property rather than the code under test. Agents should name the public behavior, the oracle's source, and a plausible wrong behavior the test would reject. Tests that only check their own mocks, compare a result to itself, or copy the implementation's expected-value rule can let a shared mistake pass. External-boundary mocks, constants, snapshots, and computed expectations remain legitimate when they check an independent contract.
 Review flags every newly added source-content-only violation and requires same-pattern tests encountered directly in the accepted change's scope to be removed or made semantic. Within that same scope, it also flags newly added or changed tests that lack an independent oracle and names the behavior, oracle source, and wrong behavior an in-scope replacement would reject, without expanding the change into a repository-wide test cleanup.
+Each of these test-quality findings is an `error`, so it holds the run rather than becoming a follow-up.
 
 ## Finding decision history
 
@@ -177,6 +178,7 @@ AI code review of your diff. This is probabilistic evidence, not a security or c
 - Reports the run's follow-ups once, from every review round, each once.
   Where the PR body publishes finding text ([`pr.publish_intent`](/no-mistakes/reference/repo-config/#prpublish_intent)), the PR step files them as one follow-up issue and the PR's Pipeline section links it.
   A run files at most one such issue however often its PR step runs, and a run with no follow-ups files none.
+  A retry that carries the Review step reuses the issue its source run filed for those rounds rather than filing another.
   Where the PR body withholds finding text, no issue is filed: the follow-ups stay in the run's record, and the Pipeline section says only how many the run kept and that `no-mistakes axi logs --step review` lists them.
   A forge that cannot file issues, an issue create that fails, or a run record that cannot be read or written is logged and never fails the step.
 - Keeps a finding a person declined settled while its code is unchanged.

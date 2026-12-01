@@ -85,6 +85,44 @@ func TestFileReviewFollowUpIssueFilesOncePerRun(t *testing.T) {
 	}
 }
 
+// A retry that carries the Review step of a run whose PR step already filed
+// the follow-up issue files no second issue for the same rounds, and its pull
+// request links the issue the source run filed.
+func TestFileReviewFollowUpIssueRetryReusesTheSourceRunsIssue(t *testing.T) {
+	sctx := followUpRunContext(t, true, []string{"name the constant"})
+	forge := &followUpForge{}
+	fileReviewFollowUpIssue(sctx, forge, "feature", scm.ProviderGitHub, 0)
+	steps, err := sctx.DB.GetStepsByRun(sctx.Run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sctx.DB.UpdateStepStatus(steps[0].ID, types.StepStatusCompleted); err != nil {
+		t.Fatal(err)
+	}
+	review, err := sctx.DB.GetStepResult(steps[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := sctx.DB.InsertRun(sctx.Repo.ID, sctx.Run.Branch, sctx.Run.HeadSHA, sctx.Run.BaseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sctx.DB.InsertCarriedStepResult(retry.ID, review); err != nil {
+		t.Fatal(err)
+	}
+	sctx.Run = retry
+
+	fileReviewFollowUpIssue(sctx, forge, "feature", scm.ProviderGitHub, 0)
+
+	if len(forge.issues) != 1 {
+		t.Fatalf("issues filed = %d, want only the source run's", len(forge.issues))
+	}
+	section := reviewFollowUpsSection(sctx, true)
+	if !strings.Contains(section, "https://github.com/test/repo/issues/9") {
+		t.Fatalf("pull request section = %q, want the source run's issue linked", section)
+	}
+}
+
 func TestFileReviewFollowUpIssueFilesNothing(t *testing.T) {
 	cases := []struct {
 		name         string

@@ -57,6 +57,7 @@ func assertTestQualityReviewerAction(t *testing.T, prompt string) {
 		"Within that same scope, also flag newly added or changed tests that lack an independent oracle",
 		"only check their own mocks, compare a result to itself, or copy the implementation's expected-value rule without an independent contract",
 		"Name the public behavior, the oracle's source, and a plausible wrong behavior an in-scope replacement would reject",
+		`Give each of these test-quality findings severity "error", so it holds the run`,
 	} {
 		if !strings.Contains(normalizedPrompt, want) {
 			t.Errorf("emitted review prompt missing test-quality action %q:\n%s", want, prompt)
