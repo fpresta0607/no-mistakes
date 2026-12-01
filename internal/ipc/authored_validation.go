@@ -8,12 +8,14 @@ import (
 
 const MethodValidateAuthored = "validate_authored"
 
-// ValidateAuthoredTimeout is how long a client waits for an authored admission.
-// The daemon bounds each stage of an admission on its own, and on a daemon whose
-// git calls are slowed by its other runs the stages together have taken several
-// minutes (#509), so the client waits for them rather than for one stage. The
-// daemon gives up one second before this deadline, so its refusal naming the
-// stage still reaches the client.
+// ValidateAuthoredTimeout is the longest a client waits for an authored
+// admission. The daemon bounds each stage of an admission on its own, and on a
+// daemon whose git calls are slowed by its other runs the stages together have
+// taken several minutes (#509), so the client waits for them rather than for one
+// stage. The axi commands wait for the earlier of this and their --wait, which
+// also bounds driving the accepted child. The daemon gives up one second before
+// the client's deadline, so its refusal naming the stage still reaches the
+// client.
 const ValidateAuthoredTimeout = 15 * time.Minute
 
 type ValidateAuthoredParams struct {

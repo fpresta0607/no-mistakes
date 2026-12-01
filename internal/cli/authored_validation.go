@@ -60,8 +60,17 @@ func newValidationAdmissionCmd(isTerminal bool) *cobra.Command {
 			if environment.repo.ID != request.RepoID {
 				return emitError(command, 1, "admission file repository differs from the invoking repository")
 			}
+			ctx := command.Context()
+			waitCtx, cancel, err := boundAxiWait(ctx, wait)
+			if err != nil {
+				return emitError(command, 2, err.Error())
+			}
+			defer cancel()
 			var result ipc.ValidateAuthoredResult
-			if err := environment.client.CallWithContext(command.Context(), ipc.MethodValidateAuthored, &ipc.ValidateAuthoredParams{Request: *request, CallerDir: directory}, &result, ipc.ValidateAuthoredTimeout); err != nil {
+			if err := environment.client.CallWithContext(waitCtx, ipc.MethodValidateAuthored, &ipc.ValidateAuthoredParams{Request: *request, CallerDir: directory}, &result, ipc.ValidateAuthoredTimeout); err != nil {
+				if isAxiWaitElapsed(ctx, waitCtx, err) {
+					return emitAxiWaitElapsed(command, wait, "no-mistakes axi status")
+				}
 				return emitError(command, 1, fmt.Sprintf("authored admission refused: %v", err), "Preserve the declared source and predecessor; inspect axi status before changing the admission request")
 			}
 			if result.Family == nil || result.Family.PredecessorID != request.PredecessorID || result.Family.ControllerPolicy != request.ControllerPolicy || result.Family.PolicyOrigin != "controller_assertion" || result.Family.HistoricalSourceCompleteness != "unknown" || result.Family.HasChildRepairs || result.Receipt.RunID == "" || result.Receipt.RunID == request.PredecessorID || result.Receipt.Branch != request.Branch || result.Receipt.SubmittedHeadSHA != request.CandidateSHA || result.Receipt.HeadSHA != request.CandidateSHA || result.Receipt.ValidationGeneration != request.SuccessorGeneration() || result.Receipt.IntentDigest != request.IntentDigest || result.Receipt.LaunchNonce == request.LaunchNonce {
@@ -72,15 +81,9 @@ func newValidationAdmissionCmd(isTerminal bool) *cobra.Command {
 			}
 			emitLaunchReceipt(command, result.Receipt)
 			emitDoc(command, validationFamilyField(result.Family), toon.Field{Key: "started", Value: result.Started})
-			ctx := command.Context()
-			driveCtx, cancel, err := boundAxiWait(ctx, wait)
+			run, ready, err := driveRun(waitCtx, command.ErrOrStderr(), environment.client, environment.p.Socket(), result.Receipt.RunID, false)
 			if err != nil {
-				return emitError(command, 2, err.Error())
-			}
-			defer cancel()
-			run, ready, err := driveRun(driveCtx, command.ErrOrStderr(), environment.client, environment.p.Socket(), result.Receipt.RunID, false)
-			if err != nil {
-				if isAxiWaitElapsed(ctx, driveCtx, err) {
+				if isAxiWaitElapsed(ctx, waitCtx, err) {
 					return emitAxiWaitElapsed(command, wait, "no-mistakes axi status")
 				}
 				return emitError(command, 1, fmt.Sprintf("drive authored validation: %v", err))
