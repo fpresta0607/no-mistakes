@@ -261,7 +261,9 @@ func TestAnswerReviewQuestionOnDiskQuestionSurvivesTheSettingBeingTurnedOff(t *t
 
 // parkingReviewStep parks a review gate on one ordinary ask-user CODE finding -
 // no review question involved - which is the gate an orphan answer used to be
-// able to steal.
+// able to steal. The finding is an error because only an error parks Review:
+// a carried warning would leave the gate as a follow-up once nothing awaits
+// verification, so a resumed round would not park again.
 type parkingReviewStep struct {
 	entered chan struct{}
 	refuse  bool
@@ -278,7 +280,7 @@ func (s *parkingReviewStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepO
 		return nil, fmt.Errorf("%w: This content was flagged for possible cybersecurity risk.", agent.ErrSafetyRefusal)
 	}
 	return &pipeline.StepOutcome{
-		Findings: `{"findings":[{"id":"review-1","severity":"warning","description":"needs an operator decision","action":"ask-user"}],"summary":"one issue"}`,
+		Findings: `{"findings":[{"id":"review-1","severity":"error","description":"needs an operator decision","action":"ask-user"}],"summary":"one issue"}`,
 	}, nil
 }
 

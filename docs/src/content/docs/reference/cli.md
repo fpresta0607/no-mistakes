@@ -425,7 +425,10 @@ Before the proof, the daemon replaces this run's agent chain with the `primary` 
 A `reviewer` or `fixer` chain equal to `primary` runs that role on the primary chain, as above.
 One that differs pins the role, on the same harness or another: [`review_agents.reviewer`](/no-mistakes/reference/global-config/#review_agents) becomes the reviewer chain's first entry with the rest as its `fallback`, and `review_agents.fixer` becomes the fixer chain's entry.
 It changes that run alone and writes no config file, so one daemon can run launches started at the same time each on the harnesses its own caller names.
-A selection names exactly the `primary`, `reviewer` and `fixer` roles (the later-round roles are refused), each chain names a harness once, and a `fixer` chain that differs from `primary` names one entry, since `review_agents.fixer` takes no fallback.
+A selection names the `primary`, `reviewer` and `fixer` roles, each chain names a harness once, and a `fixer` chain that differs from `primary` names one entry, since `review_agents.fixer` takes no fallback.
+It may also name a `reviewer_after_round` chain, the recheck chain, which always pins [`review_agents.reviewer_after_round`](/no-mistakes/reference/global-config/#later-round-role-overrides), its first entry as the role and the rest as its `fallback`, so every review round after the first runs on it.
+Without one, every review round of the run runs on the `reviewer` chain.
+A `fixer_after_round` chain is refused.
 
 ```json
 {
@@ -1062,6 +1065,8 @@ With `--run <id>`, logs are read from exactly that run regardless of branch.
 An unknown explicit run ID exits nonzero with `error: run "<id>" not found` instead of reporting that the current branch has no run.
 When the step recorded findings, the output leads with its `summary` and a `findings` table whose descriptions are always complete, including after the step's gate was resolved.
 If the recorded findings cannot be parsed, a `findings_error` field reports the parse error in their place and the step log still renders.
+For `--step review`, a `follow_ups` table lists the non-blocking findings every review round of the run recorded as follow-ups, each once, with complete descriptions.
+If the recorded follow-ups cannot be read, a `follow_ups_error` field reports the error in place of that table.
 Without `--full`, the summary is bounded like the gate's and long logs show the last 40 lines; when either is cut, a help hint names the `--full` command, retaining the run ID when `--run <id>` selected the log.
 Step logs include native subprocess agent lifecycle lines such as `codex started pid=4242`, `codex exited pid=4242 status=success`, and transient retry messages when the selected agent supports lifecycle events.
 They also include fix-loop markers such as `auto-fix round 1/3 starting after round 1` and `user-fix round starting after round 2`.

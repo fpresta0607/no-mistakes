@@ -38,7 +38,7 @@ func axiScenario(t *testing.T) string {
     structured:
       findings:
         - id: "axi-1"
-          severity: warning
+          severity: error
           file: "feature.txt"
           line: 1
           description: "potential nil deref"
@@ -98,7 +98,7 @@ func branchSyncScenario(t *testing.T) string {
     structured:
       findings:
         - id: "sync-1"
-          severity: warning
+          severity: error
           file: "feature.txt"
           line: 1
           description: "unsafe value needs validation"
@@ -629,7 +629,7 @@ func rebaseCustodyScenario(t *testing.T) string {
     structured:
       findings:
         - id: "rebase-1"
-          severity: warning
+          severity: error
           file: "feature.txt"
           line: 1
           description: "the feature needs a guard helper"

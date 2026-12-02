@@ -359,15 +359,17 @@ func TestExecutor_AllIgnoredFixResponseRecordsTheDeclines(t *testing.T) {
 		t.Fatalf("declined round selection = %q, want the explicit empty selection %q", recorded, db.DeclinedSelectionJSON)
 	}
 
-	// The record is what a later gate reads as an earlier decision, so the same
-	// three findings may now be omitted: the response is accepted and keeps
-	// them. Without the record it would be refused as unaccounted.
+	// The record is what a later gate reads as an earlier decision, so the two
+	// errors may now be omitted: the response is accepted and keeps them.
+	// Without the record it would be refused as unaccounted. The declined
+	// warning is not at that gate: nothing awaited verification in the round
+	// after the declines, so that round recorded it as a follow-up.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		kept, err := exec.RespondWithOverrides(types.StepReview, types.ActionFix, nil, nil, nil, nil, "")
 		if err == nil {
-			if strings.Join(kept.Kept, ",") != "R1,R2,R3" {
-				t.Fatalf("kept = %v, want [R1 R2 R3]", kept.Kept)
+			if strings.Join(kept.Kept, ",") != "R1,R2" {
+				t.Fatalf("kept = %v, want [R1 R2]", kept.Kept)
 			}
 			break
 		}
@@ -390,6 +392,14 @@ func TestExecutor_AllIgnoredFixResponseRecordsTheDeclines(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	waitExecutorDone(t, done)
+
+	followUps, err := RunReviewFollowUps(database, run.ID)
+	if err != nil {
+		t.Fatalf("read the run's follow-ups: %v", err)
+	}
+	if len(followUps) != 1 || followUps[0].ID != "R3" {
+		t.Fatalf("follow-ups = %+v, want only the declined warning R3", followUps)
+	}
 }
 
 // A padded id must not pass validation as R1 and then match nothing: the ids

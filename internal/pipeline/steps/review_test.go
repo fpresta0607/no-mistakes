@@ -326,7 +326,7 @@ func TestReviewStep_EachAgentInvocationGetsItsOwnBudget(t *testing.T) {
 	}
 	var calls []call
 
-	findings := `{"findings":[{"file":"feature.txt","line":1,"severity":"warning","action":"auto-fix","description":"tidy"}],"risk_level":"low","risk_rationale":"tidy finding","risk_scope":"source-or-external"}`
+	findings := `{"findings":[{"file":"feature.txt","line":1,"severity":"error","action":"auto-fix","description":"tidy"}],"risk_level":"low","risk_rationale":"tidy finding","risk_scope":"source-or-external"}`
 	ag := &mockAgent{
 		name: "budget-probe",
 		runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
@@ -682,7 +682,7 @@ func TestReviewStep_SourceContentFindingFollowsNormalFixFlow(t *testing.T) {
 				assertTestQualityReviewerAction(t, opts.Prompt)
 				output, _ := json.Marshal(Findings{Items: []Finding{{
 					ID:          "source-content-only-test",
-					Severity:    "warning",
+					Severity:    "error",
 					Action:      types.ActionAutoFix,
 					File:        "app_test.go",
 					Description: "new test only greps implementation source for a required token",

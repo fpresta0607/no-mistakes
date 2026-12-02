@@ -128,7 +128,7 @@ The replay restores each case into a fresh temporary bare gate and worktree, the
 For a captured repair round, replay separates the recorded fix selection from unselected findings and restores the selections still awaiting verification since the most recent Review restart.
 It applies the same [repair-rereview contract](/no-mistakes/reference/pipeline-steps/#review) as a live run, so an unselected note does not become a verification obligation and an unverified selection cannot be treated as a follow-up.
 
-Replay scores each candidate finding against that gold:
+Replay scores each candidate finding against that gold, including each one the Review step records as a non-blocking follow-up, since the reviewer still raised it:
 
 - **true-positive**: the candidate raises the same underlying issue as a true-issue gold finding (user Fix, auto-fix-merged, human-added miss, a confirmed post-PR miss, or an automatically ingested CI miss)
 - **false-negative**: the candidate misses a true-issue gold finding

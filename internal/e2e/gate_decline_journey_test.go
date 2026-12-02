@@ -25,6 +25,9 @@ func TestGateDeclineJourney_PartialSelectionKeepsEarlierFixes(t *testing.T) {
 	// Actions are matched in order against the prompt, so the rereview (which
 	// carries the fix-round provenance clause) must precede the plain review
 	// action, and the fix turn matches its own prompt.
+	// Every round-1 finding is an error because only an error parks Review; a
+	// warning there would be a follow-up and never reach the gate. The warning
+	// r7 still reaches the round-2 gate because r1-r5 still await verification.
 	body := `actions:
   - match: "Fix-round provenance:"
     structured:
@@ -73,14 +76,14 @@ func TestGateDeclineJourney_PartialSelectionKeepsEarlierFixes(t *testing.T) {
           action: ask-user
           review_scope: source
         - id: r2
-          severity: warning
+          severity: error
           file: deploy.sh
           line: 2
           description: set -u is missing so an unset DEPLOY_ENV expands to an empty value
           action: ask-user
           review_scope: source
         - id: r3
-          severity: warning
+          severity: error
           file: deploy.sh
           line: 15
           description: the compose heredoc expands variables because its delimiter is unquoted
@@ -94,7 +97,7 @@ func TestGateDeclineJourney_PartialSelectionKeepsEarlierFixes(t *testing.T) {
           action: ask-user
           review_scope: source
         - id: r5
-          severity: warning
+          severity: error
           file: deploy.sh
           line: 31
           description: the health check exit status is ignored so a failed deploy reports success

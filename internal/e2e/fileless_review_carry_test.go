@@ -53,7 +53,7 @@ func TestFilelessSelectedReviewFindingRequiresCompleteVerification(t *testing.T)
     structured:
       findings:
         - id: legacy-unanchored
-          severity: warning
+          severity: error
           description: Unanchored legacy concern
           action: ask-user
       summary: "one concern"
@@ -103,7 +103,7 @@ func TestFilelessSelectedReviewFindingRequiresCompleteVerification(t *testing.T)
 					t.Fatalf("positive verification did not clear selected finding: status=%s error=%v response=%s", run.Status, deref(run.Error), response)
 				}
 				status, err := h.Run("axi", "status")
-				if err != nil || !strings.Contains(status, "status: completed") || strings.Contains(status, "legacy-unanchored,warning") {
+				if err != nil || !strings.Contains(status, "status: completed") || strings.Contains(status, "legacy-unanchored,error") {
 					t.Fatalf("completed run not reflected in CLI status: %v\n%s", err, status)
 				}
 				t.Logf("selected unanchored finding cleared; run=%s CLI status:\n%s", run.ID, status)

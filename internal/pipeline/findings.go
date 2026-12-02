@@ -72,8 +72,6 @@ func findingKey(item types.Finding) types.Finding {
 	item.Source = ""
 	item.UserInstructions = ""
 	item.DriverInstructions = ""
-	item.FailingInput = ""
-	item.WrongResult = ""
 	return item
 }
 

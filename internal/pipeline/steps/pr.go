@@ -179,6 +179,7 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 		return nil, err
 	}
 	bodyLimit := scm.HostMaxPRBodyChars(host)
+	fileReviewFollowUpIssue(sctx, host, branch, provider, bodyLimit)
 	sctx.Log(fmt.Sprintf("checking for existing pull request on branch %s...", branch))
 	existing, err := host.FindPR(ctx, branch, "")
 	if err != nil {
@@ -975,6 +976,9 @@ func (s *PRStep) buildPipelineSectionFor(sctx *pipeline.StepContext, provider sc
 		if conversationMD := buildReviewConversationSection(sctx); conversationMD != "" && pipelineMD != "" {
 			pipelineMD += "\n\n" + conversationMD
 		}
+	}
+	if followUpsMD := reviewFollowUpsSection(sctx, shouldPublishValidationText); followUpsMD != "" && pipelineMD != "" {
+		pipelineMD += "\n\n" + followUpsMD
 	}
 	// Ordinary Bitbucket descriptions keep their existing Markdown-only skin.
 	// Owned templates additionally carry the exact existing declaration as

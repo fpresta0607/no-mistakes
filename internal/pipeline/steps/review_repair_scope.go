@@ -17,13 +17,8 @@ import (
 )
 
 // repairReviewSchema is the review schema plus what only a repair round's
-// rereview answers: which selected findings the repair closed, and the
-// concrete failure that lets a finding outside the repair keep blocking.
+// rereview answers: which selected findings the repair closed.
 var repairReviewSchema = json.RawMessage(strings.NewReplacer(
-	`"review_scope":`,
-	`"failing_input": {"type": "string", "description": "Repair rounds only: the concrete input or state that reaches this defect"},
-					"wrong_result": {"type": "string", "description": "Repair rounds only: the wrong result that input produces"},
-					"review_scope":`,
 	`"tested":`,
 	`"closed_findings": {"type": "array", "items": {"type": "string"}, "description": "Repair rounds only: the id of each finding awaiting verification that is closed"},
 		"tested":`,
@@ -183,7 +178,7 @@ func (r *repairRoundScope) promptSection() string {
 		}
 		b.WriteString("- Name each one that is closed in closed_findings, by id. Report one that is not closed again in findings. Until every one of them is named closed, the pipeline blocks on every finding you report.\n")
 	}
-	b.WriteString("- A defect outside the repair's change is a follow-up: report it, and the pipeline records it without blocking this run. It blocks only when you set failing_input to the concrete input or state that reaches it and wrong_result to the wrong result that input produces. Set them only for a failure you traced, and state both in the description too. An ask-user finding parks the run wherever it sits, so outside the repair's change keep it for a decision only a person can make.\n")
+	b.WriteString("- A new finding blocks this run only at severity \"error\" on a line this repair changed. Anything else you report, a defect outside the repair's change or a warning or note anywhere, is a follow-up: report it, and the pipeline records it and files it on the run's follow-up issue without blocking. When this repair breaks code it did not change, anchor the finding at the changed line that causes the break.\n")
 	b.WriteString("- risk_level, risk_rationale and risk_scope still describe the whole branch, not this repair.")
 	if r.previousRisk != "" {
 		fmt.Fprintf(&b, " The previous round set risk_level to %q, so change it only for what this repair changed.", sanitizePromptText(r.previousRisk))
@@ -231,12 +226,13 @@ func (r *repairRoundScope) split(log func(string), findings *Findings) {
 	}
 }
 
-// isFollowUp reports whether a finding is shown to lie outside the repair and
-// names no concrete failure. Any doubt keeps it blocking: an anchor must name
-// an existing line in a readable tracked file, and a file no earlier round
-// judged is being reviewed for the first time. An ask-user finding is a
-// person's decision, and the intent and access rules that raise one are not
-// the pipeline's to waive.
+// isFollowUp reports whether a finding is shown to lie outside the repair. A
+// repair round raises a new blocking finding only on a line the repair
+// changed, so one outside is a follow-up whatever its severity or action: the
+// reviewer anchors a break the repair causes elsewhere at the changed line that
+// causes it. Any doubt keeps it blocking: an anchor must name an existing line
+// in a readable tracked file, and a file no earlier round judged is being
+// reviewed for the first time.
 //
 // Nothing leaves Items until the rereview names closed every finding awaiting
 // verification. Any finding may be one of those moved, reworded or reported
@@ -247,10 +243,7 @@ func (r *repairRoundScope) split(log func(string), findings *Findings) {
 // belongs in Items, where it merges.
 func (r *repairRoundScope) isFollowUp(finding Finding) bool {
 	file := normalizeReviewedPath(finding.File)
-	if !r.tracked[file] || finding.Line <= 0 || finding.ActionOrDefault() == types.ActionAskUser {
-		return false
-	}
-	if strings.TrimSpace(finding.FailingInput) != "" && strings.TrimSpace(finding.WrongResult) != "" {
+	if !r.tracked[file] || finding.Line <= 0 {
 		return false
 	}
 	for _, path := range r.firstLook {

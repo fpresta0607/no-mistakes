@@ -76,7 +76,7 @@ func reviewConversationScenario(t *testing.T) string {
     structured:
       findings:
         - id: "` + conversationPendingFindingID + `"
-          severity: warning
+          severity: error
           file: "feature.txt"
           line: 1
           description: "PENDING ANSWER (q1): the default this ships with depends on the answer"
@@ -980,7 +980,7 @@ func reviewFixRoundRetractionScenario(t *testing.T) string {
     structured:
       findings:
         - id: "` + fixRoundCarriedFindingID + `"
-          severity: warning
+          severity: error
           file: "feature.txt"
           line: 1
           description: "the flag ships enabled for existing installations"

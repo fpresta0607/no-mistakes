@@ -141,10 +141,20 @@ func TestLaunchSelectionNamesAChainForEachRole(t *testing.T) {
 			t.Fatalf("%s was accepted as a launch selection", name)
 		}
 	}
-	later := selection(chain, chain, chain)
-	later.Profiles["reviewer_after_round"] = chain
-	if err := later.Validate(); err == nil {
-		t.Fatal("a later-round role was accepted in a launch selection")
+	recheck := selection(chain, chain, chain)
+	recheck.Profiles["reviewer_after_round"] = []agentcfg.Selection{claudeReviewer, codex}
+	if err := recheck.Validate(); err != nil {
+		t.Fatalf("a recheck chain was refused: %v", err)
+	}
+	repeated := selection(chain, chain, chain)
+	repeated.Profiles["reviewer_after_round"] = []agentcfg.Selection{claude, claudeReviewer}
+	if err := repeated.Validate(); err == nil {
+		t.Fatal("a recheck chain naming one harness twice was accepted")
+	}
+	laterFixer := selection(chain, chain, chain)
+	laterFixer.Profiles["fixer_after_round"] = chain
+	if err := laterFixer.Validate(); err == nil {
+		t.Fatal("a later-round fixer was accepted in a launch selection")
 	}
 }
 
