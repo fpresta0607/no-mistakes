@@ -61,6 +61,11 @@ const (
 	// BehindBaseMsg is the one poll a green PR the forge reports BEHIND
 	// waits for its base to stop moving before the monitor rebases it.
 	BehindBaseMsg = "all CI checks passed but the PR is behind a base that requires up-to-date branches, waiting for the base to settle before rebasing..."
+	// ChecksSettlingMsg is logged when every visible check is green and the step
+	// would end at that green (ci_end_at_green or ci.release_after_checks_pass):
+	// a check the forge had not registered yet may still appear and fail, so the
+	// step reads again after a settle window before it ends. It is not ready.
+	ChecksSettlingMsg = "all CI checks passed - waiting to confirm no check registers late before ending the run..."
 )
 
 // Activity summarizes what the CI step has been doing, derived from its logs.
@@ -133,6 +138,7 @@ func ParseActivity(logs []string) Activity {
 			line == ChecksAwaitingManualJobMsg,
 			strings.HasPrefix(line, ChecksHeadWaitingPrefix),
 			line == BehindBaseMsg,
+			line == ChecksSettlingMsg,
 			strings.Contains(line, "mergeable state still pending"),
 			strings.Contains(line, "no CI checks reported"),
 			strings.Contains(line, "waiting for checks to register"),

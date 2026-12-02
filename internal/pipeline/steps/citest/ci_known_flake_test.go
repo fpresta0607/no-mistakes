@@ -101,14 +101,15 @@ func runKnownFlakeScenario(t *testing.T, scenario knownFlakeScenario) knownFlake
 	defer cancel()
 	sctx.Ctx = ctx
 
-	polls := 0
-	step := (&steps.CIStep{}).SetWaitForNextPoll(func(ctx context.Context, _ time.Duration) error {
-		polls++
-		if polls >= 12 {
+	// A release at green waits one more read, a settle window later, so the
+	// poll wait must pass the time it was asked to sleep.
+	clock := newSettleClock()
+	step := (&steps.CIStep{}).SetNow(clock.now).SetWaitForNextPoll(func(ctx context.Context, interval time.Duration) error {
+		if clock.waits >= 11 {
 			cancel()
 			return ctx.Err()
 		}
-		return nil
+		return clock.wait(ctx, interval)
 	})
 	outcome, err := stepstest.ExecuteWithAutoFix(t, step, sctx, 0)
 	run := knownFlakeRun{outcome: outcome, err: err, logs: logs, ghLog: ghLog(t, logFile), agent: ag}

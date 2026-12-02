@@ -792,11 +792,23 @@ func (h *Host) appendUnrepresentedWorkflowRuns(checks, runs []scm.Check) []scm.C
 	for _, run := range runs {
 		runID := h.actionsRunID(run.Link)
 		if indices := represented[runID]; runID != "" && len(indices) > 0 {
+			jobPending := false
 			for _, i := range indices {
 				if checks[i].StartedAt.IsZero() && !run.StartedAt.IsZero() {
 					checks[i].StartedAt = run.StartedAt
 				}
 				checks[i].WorkflowID = run.WorkflowID
+				jobPending = jobPending || checks[i].Pending()
+			}
+			// The visible jobs are the verdict only once the run has
+			// completed. Until then, jobs GitHub has not created yet (a
+			// dynamic matrix, or a job behind needs:) are invisible in the
+			// rollup, so when every visible job has finished the run's own
+			// pending status is the only signal that more are coming. Same
+			// run ID never forms a replacement group, so collapseLatestByName
+			// cannot drop this record.
+			if run.Bucket == scm.CheckBucketPending && !jobPending {
+				checks = append(checks, run)
 			}
 			continue
 		}
