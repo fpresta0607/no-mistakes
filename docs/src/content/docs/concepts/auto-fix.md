@@ -32,7 +32,7 @@ flowchart TD
 
 Review has an additional step-specific outstanding condition during carry-forward verification; missing coverage or silence can keep its gate parked even when no blocking-severity finding is reported.
 A clean review that omits its coverage record parks for approval the same way rather than certifying the head.
-Review blocks only on `error` findings: a reviewer's `warning` or `info` finding, whatever its action, is recorded as a follow-up and never parks the run.
+Review blocks only on `error` findings: a reviewer's `warning` or `info` finding, whatever its action, is recorded as a follow-up instead of parking the run, once no finding a repair was sent to close still awaits a closed verdict.
 See the [Review step reference](/no-mistakes/reference/pipeline-steps/#review) for the authoritative carry-forward and repair-rereview contracts, including follow-up classification.
 
 The document step applies fixes during its initial pass instead of relying on a follow-up automatic fix loop.

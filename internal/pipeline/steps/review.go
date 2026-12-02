@@ -310,12 +310,14 @@ Previous review findings to address:
 	// The action vocabulary below also classifies by remedy as well as by topic:
 	// a finding whose smallest honest remedy would extend the change (durable
 	// state, a schema change, background/retry/persistence machinery, a new
-	// subsystem) parks at the existing ask-user gate even when the defect reads
-	// as mechanical, because the authorization needed is for the remedy, not the
-	// defect. This deliberately adds no field, detector, or second reviewer - a
-	// scope verifier would be exactly the machinery being prevented - and it
-	// runs with the grain of ActionOrDefault, which already fails an
-	// unclassified finding closed to ask-user.
+	// subsystem) is classified ask-user even when the defect reads as
+	// mechanical, because the authorization needed is for the remedy, not the
+	// defect. Only an error with that action parks. A lower one becomes a
+	// follow-up once no finding a repair was sent to close still awaits a
+	// closed verdict. This deliberately adds no field, detector, or second
+	// reviewer - a scope verifier would be exactly the machinery being
+	// prevented - and it runs with the grain of ActionOrDefault, which already
+	// fails an unclassified finding closed to ask-user.
 	//
 	// A finding names its class, not one site: the rule after the anchor rule
 	// asks the reviewer to list, in the same finding, every other place in the
@@ -842,9 +844,13 @@ func (s *ReviewStep) completeCoverageGaps(sctx *pipeline.StepContext, basePrompt
 		repair.split(sctx.Log, &completion)
 		findings.ClosedFindings = append(findings.ClosedFindings, completion.ClosedFindings...)
 	}
-	recordBelowErrorAsFollowUps(sctx.Log, &completion, pipeline.HasUnclosedFindingAwaitingVerification(sctx, findings.ClosedFindings))
 	findings.FollowUps = append(findings.FollowUps, completion.FollowUps...)
 	findings.Items = append(findings.Items, completion.Items...)
+	// Both turns' findings are classified against the merged closed list: the
+	// first turn's were classified before this turn could name the last finding
+	// awaiting verification closed. The round reached this turn with nothing
+	// blocking, so no question row is among them.
+	recordBelowErrorAsFollowUps(sctx.Log, &findings, pipeline.HasUnclosedFindingAwaitingVerification(sctx, findings.ClosedFindings))
 	findings.ReviewedPaths = mergeReviewedPaths(findings.ReviewedPaths, completion.ReviewedPaths)
 	mergeReviewRisk(&findings, completion)
 	// The completion turn's prompt is the full review prompt, protocol section
