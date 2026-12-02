@@ -200,7 +200,7 @@ func TestAxiAnswerFollowsAQuestionParkedInsideAFixRound(t *testing.T) {
     structured:
       findings:
         - id: "needs-work"
-          severity: warning
+          severity: error
           file: "feature.txt"
           line: 1
           description: "the flag ships enabled for existing installations"

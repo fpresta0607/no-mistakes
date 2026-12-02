@@ -25,7 +25,7 @@ func TestEvalJourney(t *testing.T) {
     structured:
       findings:
         - id: review-warning
-          severity: warning
+          severity: error
           file: eval.go
           line: 3
           description: "review scenario finding"
@@ -133,7 +133,7 @@ func TestEvalAutoCaptureJourney(t *testing.T) {
     structured:
       findings:
         - id: review-warning
-          severity: warning
+          severity: error
           file: autocapture.go
           line: 3
           description: "auto-capture scenario finding"

@@ -55,7 +55,7 @@ func writeReviewAgentsRoutingScenario(t *testing.T) string {
     structured:
       findings:
         - id: "routing-check"
-          severity: warning
+          severity: error
           description: "mechanical issue routed through the fixer role"
           file: "feature.txt"
           action: auto-fix

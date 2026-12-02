@@ -28,8 +28,17 @@ type ghStatefulPR struct {
 	Mergeable string `json:"mergeable,omitempty"`
 }
 
+// ghStatefulIssue is one issue the stub filed, in filing order.
+type ghStatefulIssue struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+}
+
 type ghStatefulState struct {
 	PRs    map[string]*ghStatefulPR `json:"prs"`
+	Issues []*ghStatefulIssue       `json:"issues,omitempty"`
 	Checks []json.RawMessage        `json:"checks,omitempty"`
 }
 
@@ -37,7 +46,7 @@ type ghStatefulState struct {
 // in $FAKEAGENT_GH_STATE (a JSON file the e2e test may also edit, standing in
 // for an author editing the PR description on the forge). It implements only
 // the PR surface the pipeline drives: auth status, pr list/create/edit/view,
-// and pr checks (always empty).
+// pr checks (always empty), and issue create for the review follow-up issue.
 func runGhStatefulPRStub(args []string) int {
 	var stdin string
 	if hasArgValue(args, "--body-file", "-") || hasArgValue(args, "--input", "-") {
@@ -94,6 +103,22 @@ func runGhStatefulPRStub(args []string) int {
 	}
 	if len(args) >= 1 && args[0] == "api" && slices.ContainsFunc(args, func(arg string) bool { return strings.HasSuffix(arg, "/actions/runs") }) {
 		fmt.Println(`[{"total_count":0,"workflow_runs":[]}]`)
+		return 0
+	}
+	if len(args) >= 2 && args[0] == "issue" && args[1] == "create" {
+		number := 500 + len(state.Issues)
+		issue := &ghStatefulIssue{
+			Number: number,
+			URL:    fmt.Sprintf("https://github.com/%s/issues/%d", repo, number),
+			Title:  argAfter(args, "--title"),
+			Body:   stdin,
+		}
+		state.Issues = append(state.Issues, issue)
+		if err := saveGhStatefulState(statePath, state); err != nil {
+			fmt.Fprintf(os.Stderr, "fakeagent gh stateful-pr: %v\n", err)
+			return 1
+		}
+		fmt.Println(issue.URL)
 		return 0
 	}
 	if len(args) < 2 || args[0] != "pr" {

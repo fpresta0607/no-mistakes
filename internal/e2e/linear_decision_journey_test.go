@@ -37,7 +37,7 @@ func TestSelectedFixFollowedByDocumentEditDoesNotRestartReview(t *testing.T) {
     structured:
       findings:
         - id: "fix-feature"
-          severity: warning
+          severity: error
           file: feature.txt
           line: 1
           description: "Correct the feature value"

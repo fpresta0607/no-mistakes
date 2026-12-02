@@ -63,7 +63,7 @@ func fixRoundLimitScenario(t *testing.T, persistent bool) string {
     structured:
       findings:
         - id: broken-service
-          severity: warning
+          severity: error
           file: service.txt
           description: "Service is broken"
           action: auto-fix
@@ -486,7 +486,7 @@ func protectedFixScenario(t *testing.T) string {
     structured:
       findings:
         - id: broken-service
-          severity: warning
+          severity: error
           file: service.txt
           description: "Service is broken"
           action: auto-fix

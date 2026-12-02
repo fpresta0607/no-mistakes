@@ -45,7 +45,7 @@ func TestFailedInvocationUsageJourney(t *testing.T) {
     structured:
       findings:
         - id: "seeded-finding"
-          severity: warning
+          severity: error
           file: "fix.txt"
           line: 1
           description: "seeded so the pipeline spends a review fix round"

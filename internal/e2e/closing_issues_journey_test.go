@@ -28,8 +28,16 @@ type statefulGHPR struct {
 	State  string `json:"state"`
 }
 
+type statefulGHIssue struct {
+	Number int    `json:"number"`
+	URL    string `json:"url"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+}
+
 type statefulGHState struct {
-	PRs map[string]*statefulGHPR `json:"prs"`
+	PRs    map[string]*statefulGHPR `json:"prs"`
+	Issues []*statefulGHIssue       `json:"issues,omitempty"`
 }
 
 // setupStatefulGitHub points origin at a github.com URL (rewritten to the
