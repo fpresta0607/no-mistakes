@@ -117,6 +117,11 @@ func (a *acpxAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) 
 	if waitErr != nil {
 		retErr := fmt.Errorf("acpx exited: %w: %s", errors.Join(waitErr, stdinErr), acpxProcessErrorOutput(stderrBuf, stdoutErr))
 		emitAgentExited(opts, a.Name(), pid, retErr)
+		if errors.Is(waitErr, ErrCompletionUnverified) && stdinErr == nil {
+			if res, finishErr := finalizeTextResult(a.Name(), text, opts.JSONSchema, usage); finishErr == nil {
+				return res, retErr
+			}
+		}
 		return resultFromUsage(usage), retErr
 	}
 	if stdinErr != nil {

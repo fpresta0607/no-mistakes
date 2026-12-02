@@ -392,7 +392,15 @@ func TestNativeAgents_RequireCompletedChildrenRefusesActiveOwnedChild(t *testing
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			_, err := tt.run(t, dir, ownedStdoutHolder(t, dir))
+			res, err := tt.run(t, dir, ownedStdoutHolder(t, dir))
+			// The refused turn finished, so its result carries the output for a
+			// caller that decides to keep part of it; it is still an error.
+			if !errors.Is(err, ErrCompletionUnverified) {
+				t.Fatalf("Run error = %v, want it to match ErrCompletionUnverified", err)
+			}
+			if res == nil || (res.Text != "ok" && string(res.Output) != `{"ok":true}`) {
+				t.Fatalf("result = %+v, want the finished output beside the refusal", res)
+			}
 			if errors.Is(err, context.DeadlineExceeded) && strings.Contains(err.Error(), "native check completion is unverified:") {
 				// A ps probe that uses up the settle window must also refuse
 				// completion, but cannot certify the member's current identity.

@@ -142,6 +142,13 @@ func invokeAgent(parent context.Context, timeout, working time.Duration, cause e
 	cancel()
 	activity.finish()
 	if runErr != nil {
+		// A turn refused for work it left running still carries the output it
+		// finished with, which never counts as a success: the caller reads only
+		// what it explicitly decides to keep (agent.ErrCompletionUnverified).
+		// Every other failure carries no result.
+		if errors.Is(runErr, agent.ErrCompletionUnverified) {
+			return result, runErr
+		}
 		return nil, runErr
 	}
 	return result, nil

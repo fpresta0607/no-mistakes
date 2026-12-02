@@ -35,7 +35,7 @@ const terminateGrace = 3 * time.Second
 // groupSnapshotTimeout is the least a ShellCommandGroupActive call gives its
 // first ps snapshot, whatever its window. ps on a loaded macOS runner can take
 // longer than 100ms (issue #285), and a call outlasts its window by at most
-// this one snapshot. It stays below the agent's 2s settle window, so that
+// this one snapshot. It stays below the agent's 5s settle window, so that
 // caller's bound is unchanged.
 const groupSnapshotTimeout = time.Second
 

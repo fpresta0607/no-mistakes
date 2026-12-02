@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"regexp"
@@ -317,6 +318,44 @@ func TestRunAgent_SuccessfulOutputUnchanged(t *testing.T) {
 	}
 	if sctx.Ctx.Err() != nil {
 		t.Fatalf("parent context cancelled after successful run: %v", sctx.Ctx.Err())
+	}
+}
+
+// A turn refused for work it left running (agent.ErrCompletionUnverified)
+// still carries the output it finished with, so a caller can read an
+// escalation out of it. Every other failure returns no result.
+func TestInvokeAgent_KeepsAResultBesideACompletionRefusalOnly(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		err        error
+		wantResult bool
+	}{
+		{name: "a completion refusal keeps the finished output", err: fmt.Errorf("claude exited: %w: pid 7", agent.ErrCompletionUnverified), wantResult: true},
+		{name: "any other failure drops the result", err: errors.New("claude exited: status 1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			ag := &hangingAgent{name: "refusing", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+				return &agent.Result{Output: json.RawMessage(`{"needs_decision":["ask"]}`)}, tc.err
+			}}
+			sctx := &StepContext{Ctx: context.Background(), Agent: ag, Config: &config.Config{AgentTimeout: time.Minute}}
+
+			// Act
+			result, err := sctx.RunAgent(agent.RunOpts{Prompt: "work"})
+
+			// Assert
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("error = %v, want %v", err, tc.err)
+			}
+			if tc.wantResult != (result != nil) {
+				t.Fatalf("result = %+v, want a result: %v", result, tc.wantResult)
+			}
+			if tc.wantResult && string(result.Output) != `{"needs_decision":["ask"]}` {
+				t.Fatalf("output = %s, want the finished output", result.Output)
+			}
+		})
 	}
 }
 

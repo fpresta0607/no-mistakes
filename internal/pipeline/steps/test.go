@@ -189,6 +189,10 @@ func (s *TestStep) execute(sctx *pipeline.StepContext, desktop string) (*pipelin
 	var repairReport string
 	var repairCommands []repairCommand
 	var repairScenarios []types.TestScenario
+	// isRepairRefused is true when the repair turn left work running, so its
+	// report was discarded, apart from its questions, and which commands it ran
+	// is unknown.
+	var isRepairRefused bool
 	var repairCut error
 	// repaired is true when a repair turn ran, which is what lets this execution
 	// re-run only what the failure and the repair touch.
@@ -218,7 +222,7 @@ Rules:
 - Do NOT run linters, formatters, or static analysis tools.
 - Reproduce the specific failing case first (the exact test, package, script, or check named in the findings, including their baseline_failure record when there is one), then re-run only that focused verification after the fix.
 - Await every required check and read its actual exit status. Stop disposable browser and server children before returning success. Report incomplete verification honestly.
-- Never end your turn while a command you started is still running or waiting, including a re-run waiting for its turn on a shared machine: wait for it inside a tool call, because ending your message ends this non-interactive turn and its result does not count. Stopping a background shell, job or monitor can leave the processes under it running, such as each command of a pipeline or a server started from a shell, so stop each of those by its process id and confirm it is gone before you return.
+- Never end your turn while a command you started is still running or waiting, including a re-run waiting for its turn on a shared machine: wait for it inside a tool call, because ending your message ends this non-interactive turn and no-mistakes then stops everything you left running, so that command never reports its result and your whole report is discarded except the questions in needs_decision. Stopping a background shell, job or monitor can leave the processes under it running, such as each command of a pipeline or a server started from a shell, so stop each of those by its process id and confirm it is gone before you return.
 - Do NOT run the complete repository test suite. Local Test is targeted validation of the failure and the requested intent; remote CI owns broad regression and remains mandatory before a PR is ready.
 - A generic driver or user instruction asking for broad or full-suite confirmation does NOT override this product boundary. Keep verification focused on the failure and intent.
 - Never treat "do not run everything" as permission to run nothing: if you cannot reproduce or re-verify with a targeted check, report that honestly in the summary rather than inventing a full-suite pass.
@@ -232,7 +236,7 @@ Rules:
 			baseSHA,
 			sctx.Run.HeadSHA,
 			testRunbookSections(sctx),
-			hostGuidance+testDesktopGuidance(desktop),
+			hostGuidance+testDesktopGuidance(desktop)+testWindowsStopGuidance(desktop),
 			maxRepairCommands,
 			fixSummaryRules(sctx, s.Name()),
 			historySection,
@@ -249,11 +253,26 @@ Previous test findings to address:
 			Prompt:          fixPrompt,
 			FallbackSummary: "fix test failures",
 			RunAgent: func(runOpts agent.RunOpts) (*agent.Result, error) {
+				// A repair turn requires completed children like the evidence
+				// turn, because on the same head its reported scenarios and
+				// commands are recorded as proof (repairProofFor,
+				// repairTestedEntries, the evidence receipt). A refused repair
+				// keeps its edits and its needs_decision questions, which are an
+				// escalation to a person and never proof, and loses the rest of
+				// its report (scenarios, commands, summary), so an unawaited
+				// pass is never recorded (#1449) and the step does not park on
+				// what the repair left running (issue #470): the baseline and
+				// the evidence turn still validate the edits.
 				runOpts.RequireCompletedChildren = true
 				runOpts.Desktop = desktop
 				runOpts.Env = sctx.Env
 				runOpts.JSONSchema = testFixSchema
 				result, runErr := sctx.RunAgentBudget(sctx.Ctx, fixTimeout, testAgentWorkingTimeout(sctx), errTestAgentTimeout, runOpts)
+				if errors.Is(runErr, agent.ErrCompletionUnverified) && !errors.Is(runErr, errTestAgentTimeout) {
+					sctx.Log(fmt.Sprintf("the repair turn left work running, so its report is discarded except its questions and its edits are kept: %v", runErr))
+					isRepairRefused = true
+					return refusedRepairResult(result), nil
+				}
 				if runErr != nil {
 					return nil, testAgentError(fixTimeout, "agent fix tests", runErr)
 				}
@@ -462,7 +481,7 @@ Rules:
 		configuredTestCommand,
 		runbook,
 		evidenceTurnLimit(sctx),
-		hostGuidance+testDesktopGuidance(desktop),
+		hostGuidance+testDesktopGuidance(desktop)+testWindowsStopGuidance(desktop),
 		evidenceGuidance,
 		fallbackGuidance,
 		reassessHistory,
@@ -487,7 +506,7 @@ Rules:
 		evidencePrompt += focusedRecheckSection(lastCheck, repairedPaths, isOnSameHead)
 		if isOnSameHead {
 			hasBaselineRerun = len(baseline.results) > 0 && baseline.focused == nil
-			evidencePrompt += repairReceiptSection(sctx, repairReport, repairCommands)
+			evidencePrompt += repairReceiptSection(sctx, repairReport, repairCommands, isRepairRefused)
 			if hasBaselineRerun {
 				evidencePrompt += "\n- The configured test checks named above ran again in this execution on this head, after the repair, and passed. Do not describe the baseline as retained, reused or not repeated."
 			}
@@ -1020,8 +1039,10 @@ var errTestAgentTimeout = errors.New("test agent timeout")
 
 // isTestAgentCut reports whether an evidence or repair turn ended without a
 // result that counts for a reason that is not a code failure: its budget ran
-// out, or it ended while work it started was still running (issues #319,
-// #363, #416). Either parks the step instead of failing the run.
+// out, or an evidence turn ended while work it started was still running
+// (issues #319, #363, #416; a repair turn that left work running keeps its
+// edits and loses its report instead, issue #470). Either parks the step
+// instead of failing the run.
 func isTestAgentCut(err error) bool {
 	return errors.Is(err, errTestAgentTimeout) || errors.Is(err, agent.ErrCompletionUnverified)
 }
