@@ -899,38 +899,45 @@ func setupAnchoredPrivateBranch(t *testing.T) (work, gateDir, privateHead, first
 }
 
 // The recover -> rerun -> push loop writes refs/no-mistakes/recover/<run> to
-// declare the unpublished chain preserved. Reconciliation must credit that
-// anchor instead of refusing against the very evidence the loop just wrote.
+// declare the unpublished chain preserved, and terminalization writes
+// refs/no-mistakes/recover-submitted/<run> for a submitted head its pipeline
+// head rewrote (issue #475). Reconciliation must credit either anchor instead
+// of refusing against the very evidence the tool wrote.
 func TestPlanStaleBranchReconciliationCreditsRecoveryAnchoredCommits(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	work, gateDir, privateHead, firstPrivateHead, liveHead := setupAnchoredPrivateBranch(t)
+	for _, anchor := range []string{
+		"refs/no-mistakes/recover/01M3GQ106JNJRM9DFQSPF48NSE",
+		"refs/no-mistakes/recover-submitted/01M3GQ106JNJRM9DFQSPF48NSE",
+	} {
+		t.Run(anchor, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			work, gateDir, privateHead, firstPrivateHead, liveHead := setupAnchoredPrivateBranch(t)
+			reconcileGit(t, gateDir, "update-ref", anchor, privateHead)
 
-	anchor := "refs/no-mistakes/recover/01M3GQ106JNJRM9DFQSPF48NSE"
-	reconcileGit(t, gateDir, "update-ref", anchor, privateHead)
-
-	plan, err := PlanStaleBranchReconciliation(ctx, gateDir, work, "feature/reconcile", liveHead, "")
-	if err != nil {
-		t.Fatalf("recovery-anchored chain was refused instead of reconciled: %v", err)
+			plan, err := PlanStaleBranchReconciliation(ctx, gateDir, work, "feature/reconcile", liveHead, "")
+			if err != nil {
+				t.Fatalf("recovery-anchored chain was refused instead of reconciled: %v", err)
+			}
+			if !plan.Reconcile {
+				t.Fatalf("recovery-anchored chain did not plan reconciliation: %+v", plan)
+			}
+			for _, commit := range []string{firstPrivateHead, privateHead} {
+				if got := plan.PreservedByRecovery[commit]; got != anchor {
+					t.Fatalf("commit %s credited to %q, want %q (map: %+v)", commit, got, anchor, plan.PreservedByRecovery)
+				}
+			}
+			// The branch is still archived before deletion, so nothing depends on
+			// the anchor alone.
+			result, err := ApplyStaleBranchReconciliation(ctx, gateDir, plan)
+			if err != nil {
+				t.Fatalf("apply after anchored plan: %v", err)
+			}
+			if !result.Reconciled || result.ArchivedTag == "" {
+				t.Fatalf("anchored reconciliation did not archive before delete: %+v", result)
+			}
+		})
 	}
-	if !plan.Reconcile {
-		t.Fatalf("recovery-anchored chain did not plan reconciliation: %+v", plan)
-	}
-	for _, commit := range []string{firstPrivateHead, privateHead} {
-		if got := plan.PreservedByRecovery[commit]; got != anchor {
-			t.Fatalf("commit %s credited to %q, want %q (map: %+v)", commit, got, anchor, plan.PreservedByRecovery)
-		}
-	}
-	// The branch is still archived before deletion, so nothing depends on the
-	// anchor alone.
-	result, err := ApplyStaleBranchReconciliation(ctx, gateDir, plan)
-	if err != nil {
-		t.Fatalf("apply after anchored plan: %v", err)
-	}
-	if !result.Reconciled || result.ArchivedTag == "" {
-		t.Fatalf("anchored reconciliation did not archive before delete: %+v", result)
-	}
-	t.Logf("Reconciled against recovery anchor %s; archive %s", anchor, result.ArchivedTag)
 }
 
 // The credit is a preservation credit, not a blanket bypass: a private commit
@@ -954,6 +961,7 @@ func TestPlanStaleBranchReconciliationStillRefusesUnanchoredCommitsAndNamesTheSa
 		privateHead, // the unanchored at-risk commit is still named
 		"second private-only change",
 		"refs/no-mistakes/recover/<run>", // the new satisfier is named
+		"refs/no-mistakes/recover-submitted/<run>",
 		"tree-survival",
 		"ancestry",
 	} {

@@ -42,6 +42,29 @@ func PreserveRecoveryAnchor(ctx context.Context, dir, ref, head string) error {
 	return nil
 }
 
+// RecoverySubmittedRef keeps a terminal run's submitted head reachable when
+// the unpublished pipeline head it anchored at RecoveryRef rewrote it, as a
+// Rebase onto a newer base does, because the private mirror still holds that
+// submitted head and nothing else preserves it.
+func RecoverySubmittedRef(runID string) string {
+	return "refs/no-mistakes/recover-submitted/" + runID
+}
+
+// PreserveRewrittenSubmittedHead anchors a terminal run's submitted head at
+// RecoverySubmittedRef when the pipeline head anchored beside it does not
+// descend from it. A submitted head the pipeline head still contains is
+// already reachable from RecoveryRef, so it gets no second anchor.
+func PreserveRewrittenSubmittedHead(ctx context.Context, dir, runID, submitted, head string) error {
+	submitted = strings.TrimSpace(submitted)
+	if submitted == "" || submitted == head {
+		return nil
+	}
+	if _, err := git.Run(ctx, dir, "merge-base", "--is-ancestor", submitted, head); err == nil {
+		return nil
+	}
+	return PreserveRecoveryAnchor(ctx, dir, RecoverySubmittedRef(runID), submitted)
+}
+
 // RecoveryLocalRef keeps the operator's pre-recovery head reachable when a
 // guarded recovery adopts an equivalent rewritten pipeline head.
 func RecoveryLocalRef(runID string) string {
