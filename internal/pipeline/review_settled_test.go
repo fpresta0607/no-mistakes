@@ -22,8 +22,9 @@ func settledTestLines(count int, replace map[int]string) string {
 	return b.String()
 }
 
-// settledTestRepo commits a 30-line a.go, b.go and c.go, then a change that
-// rewrites line 20 of a.go and deletes c.go, and returns the two heads.
+// settledTestRepo commits a 30-line a.go, b.go and c.go, an empty empty.go and
+// a blank.go whose second and last line is blank, then a change that rewrites
+// line 20 of a.go and deletes c.go, and returns the two heads.
 func settledTestRepo(t *testing.T) (string, string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -31,6 +32,8 @@ func settledTestRepo(t *testing.T) (string, string, string) {
 	writeTestFile(t, dir, "a.go", settledTestLines(30, nil))
 	writeTestFile(t, dir, "b.go", settledTestLines(30, nil))
 	writeTestFile(t, dir, "c.go", settledTestLines(30, nil))
+	writeTestFile(t, dir, "empty.go", "")
+	writeTestFile(t, dir, "blank.go", "line x\n\n")
 	execGit(t, dir, "add", ".")
 	execGit(t, dir, "commit", "-m", "feature")
 	declinedHead := gitOutput(t, dir, "rev-parse", "HEAD")
@@ -95,6 +98,10 @@ func TestSettledReviewFindings(t *testing.T) {
 		{name: "declined by approving past it", finding: types.Finding{ID: "d", Severity: "error", File: "b.go", Line: 5, Description: "d"}, source: db.RoundSelectionSourceUserDeclined, selected: []string{}, want: true},
 		{name: "a path that names no file", finding: types.Finding{ID: "d", Severity: "error", File: "src/b.go", Line: 5, Description: "d"}},
 		{name: "a line past the end of its file", finding: types.Finding{ID: "d", Severity: "error", File: "b.go", Line: 40, Description: "d"}},
+		{name: "the line just past the end of its file", finding: types.Finding{ID: "d", Severity: "error", File: "b.go", Line: 31, Description: "d"}},
+		{name: "the first line of an empty file", finding: types.Finding{ID: "d", Severity: "error", File: "empty.go", Line: 1, Description: "d"}},
+		{name: "the blank last line of a file", finding: types.Finding{ID: "d", Severity: "error", File: "blank.go", Line: 2, Description: "d"}, want: true},
+		{name: "the line just past a blank last line", finding: types.Finding{ID: "d", Severity: "error", File: "blank.go", Line: 3, Description: "d"}},
 		{name: "a file deleted since, even past its end", finding: types.Finding{ID: "d", Severity: "error", File: "c.go", Line: 40, Description: "d"}},
 		{name: "no file names no code to compare", finding: types.Finding{ID: "d", Severity: "error", Description: "d"}},
 		{name: "a step-owned refusal is not a reviewer's finding", finding: types.Finding{ID: protectedPathFindingID, Severity: "error", File: "b.go", Description: "d"}},
@@ -273,6 +280,7 @@ func TestWithoutSettledFindings(t *testing.T) {
 		{name: "the declined finding moved with its unchanged code", item: types.Finding{ID: "review-2", Severity: "error", File: "b.go", Line: 54, Description: "same words"}, wantDropped: true},
 		{name: "the same words on a line the repair added", item: types.Finding{ID: "review-2", Severity: "error", File: "b.go", Line: 5, Description: "same words"}},
 		{name: "the same words past the end of the file", item: types.Finding{ID: "review-2", Severity: "error", File: "b.go", Line: 80, Description: "same words"}},
+		{name: "the same words just past the end of the file", item: types.Finding{ID: "review-2", Severity: "error", File: "b.go", Line: 65, Description: "same words"}},
 		{name: "other words at the declined finding's code", item: types.Finding{ID: "review-2", Severity: "error", File: "b.go", Line: 54, Description: "other words"}},
 		{name: "a question in the same words", item: types.Finding{ID: "question-q1", Severity: "error", File: "b.go", Line: 54, Description: "same words", Category: types.FindingCategoryReviewQuestion}},
 	}

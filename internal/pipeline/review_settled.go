@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"regexp"
@@ -118,8 +119,17 @@ func lineUnchangedSince(ctx context.Context, workDir, since, head, file string, 
 	// A diff of a path that names no file is empty, so the line must lie in a
 	// file at the head it is counted at and that file must exist at the other
 	// head, or nothing proves its code unchanged.
-	content, err := git.Run(ctx, workDir, "cat-file", "-p", counted+":"+file)
-	if err != nil || line > strings.Count(content, "\n")+1 {
+	// The blob is counted untrimmed: trimming drops a file's blank last lines
+	// and counts an empty file as one line.
+	content, err := git.RunRaw(ctx, workDir, "cat-file", "-p", counted+":"+file)
+	if err != nil {
+		return false
+	}
+	lines := bytes.Count(content, []byte("\n"))
+	if len(content) > 0 && content[len(content)-1] != '\n' {
+		lines++
+	}
+	if line > lines {
 		return false
 	}
 	if _, err := git.Run(ctx, workDir, "cat-file", "-e", other+":"+file); err != nil {

@@ -465,7 +465,8 @@ overlay takes over from round 2.
 `reviewer_after_round` is the review step's recheck model.
 The first review round runs on `reviewer`, and with the default `after_round` every later round runs on `reviewer_after_round`.
 The rereview of a repair only checks the earlier findings against the repair and judges the lines the repair changed (see the [Review step](/no-mistakes/reference/pipeline-steps/#review)), so a faster tier fits it.
-The role follows the round number, and round numbers carry on through a restart, so some later rounds review in full on `reviewer_after_round` too: the answer round of a [review conversation](/no-mistakes/concepts/review-conversation/), a coverage continuation that reviews the files a round did not cover, and the first round after a CI repair restarts Review.
+The role follows the round number, and round numbers carry on through a restart, so some later rounds review in full on `reviewer_after_round` too, such as the answer round of a [review conversation](/no-mistakes/concepts/review-conversation/) and the first round after a CI repair restarts Review.
+The [Review step](/no-mistakes/reference/pipeline-steps/#review) lists every later round that reviews the whole branch.
 Pick a tier that can carry those full reviews.
 When `reviewer_after_round` is unset, every round runs on `reviewer`.
 A [launch selection](/no-mistakes/reference/cli/#launch-selections) can name a recheck chain for one run.

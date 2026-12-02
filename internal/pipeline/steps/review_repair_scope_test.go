@@ -984,3 +984,50 @@ func TestReviewLoop_ACoverageCompletionFollowUpDoesNotPark(t *testing.T) {
 		}
 	}
 }
+
+// A repair round's first turn classifies its notes while a finding it did not
+// name closed still awaits verification. When the coverage completion turn
+// then names that last finding closed, the first turn's note is a follow-up
+// like the completion turn's own, whatever its action.
+func TestReviewLoop_AFirstTurnNoteIsAFollowUpOnceTheCompletionTurnClosesTheLastFinding(t *testing.T) {
+	const twoDefects = `{"findings":[{"id":"f-1","severity":"error","file":"feature.txt","line":1,"description":"selected defect","action":"auto-fix"},{"id":"f-2","severity":"error","file":"feature.txt","line":30,"description":"second selected defect","action":"auto-fix"}],"summary":"2","risk_level":"high","risk_rationale":"it can lose data","risk_scope":"source-or-external","reviewed_paths":["feature.txt","feature2.txt"]}`
+	for _, action := range []string{types.ActionAskUser, types.ActionAutoFix, types.ActionNoOp} {
+		t.Run(action, func(t *testing.T) {
+			// Arrange: both errors are repaired in one round. The rereview's first
+			// turn names only f-1 closed and leaves a note with no coverage
+			// record, and the completion turn names f-2 closed.
+			reviewTurn := 0
+			mock := &sessionMockAgent{}
+			mock.respond = func(opts agent.RunOpts) *agent.Result {
+				switch opts.Purpose {
+				case "review":
+					reviewTurn++
+					if reviewTurn == 1 {
+						return &agent.Result{Output: []byte(twoDefects)}
+					}
+					return &agent.Result{Output: []byte(fmt.Sprintf(`{"findings":[{"id":"n-1","severity":"info","file":"feature.txt","line":1,"description":"a note for later","action":%q}],"closed_findings":["f-1"],"reviewed_paths":[],%s}`, action, cleanRereview))}
+				case "review-coverage":
+					return &agent.Result{Output: []byte(fmt.Sprintf(`{"findings":[],"closed_findings":["f-2"],"reviewed_paths":["feature.txt"],%s}`, cleanRereview))}
+				case "review-fix":
+					return repairFirstLine(t, opts)
+				default:
+					t.Errorf("unexpected agent purpose %q", opts.Purpose)
+					return &agent.Result{Output: []byte(`{}`)}
+				}
+			}
+			exec, database, run, repo, workDir := longFeatureHarness(t, mock)
+
+			// Act
+			executeWithoutAPark(t, exec, run, repo, workDir)
+
+			// Assert
+			_, _, record := lastReviewRound(t, database, run)
+			if len(record.Items) != 0 || len(record.FollowUps) != 1 || record.FollowUps[0].Description != "a note for later" {
+				t.Fatalf("record = %+v, want the first turn's note recorded as a follow-up", record)
+			}
+			if got := len(fixCalls(mock.snapshot())); got != 1 {
+				t.Fatalf("fix turns = %d, want 1: a note must not turn a follow-up into another round", got)
+			}
+		})
+	}
+}
