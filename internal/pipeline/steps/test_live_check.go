@@ -17,16 +17,24 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
-// This file owns the three operator and repository rules that bound the Test
-// step's live check (its evidence turn). Each is off unless configured, and
-// with all three off the step behaves exactly as it did before they existed:
+// This file owns the operator and repository rules that bound the Test step's
+// live check (its evidence turn). Each is off unless configured or printed, and
+// with all of them off the step behaves exactly as it did before they existed:
 //
 //   - test.surface_paths (trusted repository): a change that touches none of
 //     the listed paths skips the evidence turn. commands.test still runs.
+//   - noReaderLine (the repository's test command): a passing commands.test
+//     that prints it on a line of its own skips the evidence turn for a change
+//     with no product code.
 //   - test_live_check_budget (global): the evidence turn is stopped at the
 //     budget and the step completes with what the turn wrote down.
 //   - test.environment (trusted repository): the evidence agent is told to use
 //     the repository's prepared environment and to build none of its own.
+
+// noReaderLine is what the repository's test command prints, on a line of its
+// own, to say that no check reads the changed files, as for a change to
+// documentation alone, so there is nothing for a live check to drive (issue #520).
+const noReaderLine = "no-mistakes: no check reads the changed files"
 
 // liveCheckDirName is the folder in a run's evidence directory that holds what
 // a budgeted live check writes for the step itself: the scenario ledger and
@@ -106,6 +114,33 @@ func liveSurfaceSkipFindings(sctx *pipeline.StepContext, baseline testBaseline) 
 	sctx.Log(fmt.Sprintf("live check skipped: this change touches none of the repository's surface paths (%s); %s", rule, ran))
 	return Findings{
 		TestingSummary: fmt.Sprintf("Live check skipped by the repository's rule: this change touches none of its surface paths (%s); %s.", rule, ran),
+	}
+}
+
+// baselineReportsNoReader reports whether the repository's test command printed
+// noReaderLine on a line of its own. A machine-local check speaks for the
+// operator and not the repository, so its output is not read.
+func baselineReportsNoReader(baseline testBaseline) bool {
+	for _, result := range baseline.results {
+		if result.Local {
+			continue
+		}
+		for _, line := range strings.Split(result.Output, "\n") {
+			if strings.TrimSpace(line) == noReaderLine {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// noReaderSkipFindings is the Test record of a live check the repository's test
+// command skipped. Like a surface_paths skip it carries no verdict and no
+// scenario, so the pull request's attestation claims no live validation.
+func noReaderSkipFindings(sctx *pipeline.StepContext) Findings {
+	sctx.Log(fmt.Sprintf("live check skipped: the configured test command passed and printed %q, and this change touches only test files, documentation or comments", noReaderLine))
+	return Findings{
+		TestingSummary: "Live check skipped: the configured test command passed and reported that no check reads the changed files, and this change touches only test files, documentation or comments.",
 	}
 }
 

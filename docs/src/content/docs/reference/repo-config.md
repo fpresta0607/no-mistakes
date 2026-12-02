@@ -452,6 +452,16 @@ no-mistakes does not guess whether an arbitrary shell string is "too broad" - th
 When set, the test step runs this exact command first as the baseline and checks the exit code.
 Machine-local [`repository_overrides.commands`](/no-mistakes/reference/global-config/#machine-local-commands) can add checks and lower its scheduling priority without replacing this command.
 When the baseline passes or is absent, the agent then derives targeted end-user scenarios and drives the product itself under the same targeted-validation contract.
+A passing command can say that no check reads the changed files, as for a change to documentation alone, by printing this line on a line of its own:
+
+```text
+no-mistakes: no check reads the changed files
+```
+
+When no file the change touches holds product code, as the [Test step](/no-mistakes/reference/pipeline-steps/#test) defines it, the Test step starts no agent, logs one line saying so, and records the skip with no verdict and no scenario, so the PR attestation carries no `live_validation`.
+A change that touches product code still gets the agent, because the line comes from running the change's own code.
+The line counts only from this command run whole, never from [`commands.test_focused`](#commandstest_focused) or a machine-local check, and it skips nothing on a re-check after a repair that follows a live check, which keeps that live check's scenarios on the record.
+The command decides when to print it, for example by listing the files changed since the base branch.
 A non-zero exit parks the Test step for repair with no live check. Approving that gate completes the step with no live check on that head, so its attestation carries no `live_validation`, and records an explicit override on the step and on the PR attestation; the [`require-no-mistakes`](/no-mistakes/reference/pipeline-steps/#pipeline-step-attestation) check treats that as non-compliant unless [`test.allow_approve_over_failure`](#testallow_approve_over_failure) is set.
 
 ### commands.test_focused
@@ -1357,7 +1367,7 @@ Paths that are this repository's live surface: what an end user runs or sees.
 | | |
 | --- | --- |
 | Type | list of `string` globs |
-| Default | Empty (the live check runs on every change) |
+| Default | Empty (this rule skips no live check) |
 
 ```yaml
 test:
@@ -1371,7 +1381,7 @@ When the list is set and a change touches none of its paths, the Test step does 
 It logs one line that says so and names the rule, and the pull request's Testing section carries the same sentence.
 [`commands.test`](#commandstest) still runs, and its failure still parks the step.
 The record carries no verdict and no scenario, so the pull request's attestation omits `live_validation` instead of claiming one.
-With the list unset, the evidence agent runs on every change whose baseline does not fail.
+With the list unset, the evidence agent runs on every change whose baseline does not fail, unless [`commands.test`](#commandstest) reports that no check reads the changed files.
 
 Entries follow the [`ignore_patterns`](#ignore_patterns) match rules, and they are matched against every changed file, never the `ignore_patterns`-filtered set.
 A rename counts on both sides, so a file moved out of the surface is a change to it.
