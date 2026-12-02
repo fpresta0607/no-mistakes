@@ -66,7 +66,7 @@ func Open(path string) (*DB, error) {
 func migrate(ctx context.Context, conn *sql.Conn) error {
 	for attempt := 1; ; attempt++ {
 		err := migrateOnce(ctx, conn)
-		if err == nil || !isBusyErr(err) || attempt == migrationAttempts {
+		if err == nil || !IsBusyErr(err) || attempt == migrationAttempts {
 			return err
 		}
 		time.Sleep(migrationRetryWait)
@@ -99,9 +99,9 @@ func migrateOnce(ctx context.Context, conn *sql.Conn) (err error) {
 	return err
 }
 
-// isBusyErr reports whether err carries SQLite's SQLITE_BUSY result code,
+// IsBusyErr reports whether err carries SQLite's SQLITE_BUSY result code,
 // including its extended forms such as SQLITE_BUSY_SNAPSHOT.
-func isBusyErr(err error) bool {
+func IsBusyErr(err error) bool {
 	var sqliteErr *sqlite.Error
 	return errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqlite3.SQLITE_BUSY
 }
