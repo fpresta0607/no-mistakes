@@ -158,6 +158,33 @@ func TestCIStep_KnownFlakeRerunPassesWithoutAsking(t *testing.T) {
 	if got := len(run.agent.Calls); got != 1 {
 		t.Fatalf("fixer turns = %d, want the single round that named the flake", got)
 	}
+	fixerTurn := run.agent.Calls[0]
+	for _, want := range []string{
+		"If a test is flaky because of this change, make it deterministic.",
+		"add one known_flakes entry per such failing check",
+	} {
+		if !strings.Contains(fixerTurn.Prompt, want) {
+			t.Fatalf("fixer prompt lacks %q:\n%s", want, fixerTurn.Prompt)
+		}
+	}
+	var schema struct {
+		Properties struct {
+			KnownFlakes struct {
+				Type  string `json:"type"`
+				Items struct {
+					Type     string   `json:"type"`
+					Required []string `json:"required"`
+				} `json:"items"`
+			} `json:"known_flakes"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(fixerTurn.JSONSchema, &schema); err != nil {
+		t.Fatalf("fixer schema: %v", err)
+	}
+	knownFlakes := schema.Properties.KnownFlakes
+	if knownFlakes.Type != "array" || knownFlakes.Items.Type != "object" || strings.Join(knownFlakes.Items.Required, ",") != "check,issue" {
+		t.Fatalf("fixer schema known_flakes = %+v, want an array of objects requiring check and issue", knownFlakes)
+	}
 	if !strings.Contains(run.log(), "re-running CI check test once (1/1): the CI fixer named open flaky-test issue #12") {
 		t.Fatalf("log does not name the flaky-test issue behind the rerun:\n%s", run.log())
 	}

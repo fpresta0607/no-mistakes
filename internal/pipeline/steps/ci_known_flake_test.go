@@ -89,27 +89,6 @@ func TestExtractCIFixConclusionReadsKnownFlakes(t *testing.T) {
 	}
 }
 
-func TestCIFixPromptSeparatesAKnownFlakeFromFlakinessTheChangeIntroduced(t *testing.T) {
-	t.Parallel()
-
-	for _, want := range []string{
-		"known_flakes",
-		"already records as failing by chance",
-		"this change does not touch that test",
-		"If a test is flaky because of this change, make it deterministic.",
-	} {
-		if !strings.Contains(ciFailingCheckFixRules, want) {
-			t.Fatalf("failing-check rules lost %q:\n%s", want, ciFailingCheckFixRules)
-		}
-	}
-	if strings.Contains(ciFailingCheckFixRules, "If a test is flaky, make it deterministic.") {
-		t.Fatal("the unconditional flaky rule contradicts the known-flake rule")
-	}
-	if !strings.Contains(string(ciFixConclusionSchema), `"known_flakes"`) {
-		t.Fatal("the conclusion schema does not offer known_flakes")
-	}
-}
-
 func TestRerunBudgetSurvivesARestartWithItsKnownFlakeRecord(t *testing.T) {
 	t.Parallel()
 	failed := scm.Check{Name: "test", Bucket: scm.CheckBucketFail, State: "FAILURE", CompletedAt: time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC), Link: "https://github.com/test/repo/actions/runs/1/job/10"}
