@@ -1162,6 +1162,11 @@ func TestClaudeAgent_ChildLeftRunningAtExit(t *testing.T) {
 				if !errors.Is(err, ErrCompletionUnverified) || !namesChild.MatchString(err.Error()) {
 					t.Fatalf("err = %v, want the completion refusal naming the child", err)
 				}
+				// The refused turn finished with its output, so the result
+				// carries it for a caller that decides to keep part of it.
+				if res == nil || string(res.Output) != `{"ok":true}` {
+					t.Fatalf("result = %+v, want the finished structured output beside the refusal", res)
+				}
 				return
 			}
 			if err != nil {

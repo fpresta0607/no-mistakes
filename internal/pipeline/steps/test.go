@@ -190,7 +190,8 @@ func (s *TestStep) execute(sctx *pipeline.StepContext, desktop string) (*pipelin
 	var repairCommands []repairCommand
 	var repairScenarios []types.TestScenario
 	// isRepairRefused is true when the repair turn left work running, so its
-	// report was discarded and which commands it ran is unknown.
+	// report was discarded, apart from its questions, and which commands it ran
+	// is unknown.
 	var isRepairRefused bool
 	var repairCut error
 	// repaired is true when a repair turn ran, which is what lets this execution
@@ -221,7 +222,7 @@ Rules:
 - Do NOT run linters, formatters, or static analysis tools.
 - Reproduce the specific failing case first (the exact test, package, script, or check named in the findings, including their baseline_failure record when there is one), then re-run only that focused verification after the fix.
 - Await every required check and read its actual exit status. Stop disposable browser and server children before returning success. Report incomplete verification honestly.
-- Never end your turn while a command you started is still running or waiting, including a re-run waiting for its turn on a shared machine: wait for it inside a tool call, because ending your message ends this non-interactive turn and no-mistakes then stops everything you left running, so that command never reports its result and your whole report is discarded. Stopping a background shell, job or monitor can leave the processes under it running, such as each command of a pipeline or a server started from a shell, so stop each of those by its process id and confirm it is gone before you return.
+- Never end your turn while a command you started is still running or waiting, including a re-run waiting for its turn on a shared machine: wait for it inside a tool call, because ending your message ends this non-interactive turn and no-mistakes then stops everything you left running, so that command never reports its result and your whole report is discarded except the questions in needs_decision. Stopping a background shell, job or monitor can leave the processes under it running, such as each command of a pipeline or a server started from a shell, so stop each of those by its process id and confirm it is gone before you return.
 - Do NOT run the complete repository test suite. Local Test is targeted validation of the failure and the requested intent; remote CI owns broad regression and remains mandatory before a PR is ready.
 - A generic driver or user instruction asking for broad or full-suite confirmation does NOT override this product boundary. Keep verification focused on the failure and intent.
 - Never treat "do not run everything" as permission to run nothing: if you cannot reproduce or re-verify with a targeted check, report that honestly in the summary rather than inventing a full-suite pass.
@@ -256,19 +257,21 @@ Previous test findings to address:
 				// turn, because on the same head its reported scenarios and
 				// commands are recorded as proof (repairProofFor,
 				// repairTestedEntries, the evidence receipt). A refused repair
-				// keeps its edits and loses that whole report, so an unawaited
+				// keeps its edits and its needs_decision questions, which are an
+				// escalation to a person and never proof, and loses the rest of
+				// its report (scenarios, commands, summary), so an unawaited
 				// pass is never recorded (#1449) and the step does not park on
-				// what the repair left running (issue #470): the baseline and the
-				// evidence turn still validate the edits.
+				// what the repair left running (issue #470): the baseline and
+				// the evidence turn still validate the edits.
 				runOpts.RequireCompletedChildren = true
 				runOpts.Desktop = desktop
 				runOpts.Env = sctx.Env
 				runOpts.JSONSchema = testFixSchema
 				result, runErr := sctx.RunAgentBudget(sctx.Ctx, fixTimeout, testAgentWorkingTimeout(sctx), errTestAgentTimeout, runOpts)
 				if errors.Is(runErr, agent.ErrCompletionUnverified) && !errors.Is(runErr, errTestAgentTimeout) {
-					sctx.Log(fmt.Sprintf("the repair turn left work running, so its report is discarded and its edits are kept: %v", runErr))
+					sctx.Log(fmt.Sprintf("the repair turn left work running, so its report is discarded except its questions and its edits are kept: %v", runErr))
 					isRepairRefused = true
-					return &agent.Result{}, nil
+					return refusedRepairResult(result), nil
 				}
 				if runErr != nil {
 					return nil, testAgentError(fixTimeout, "agent fix tests", runErr)

@@ -27,6 +27,9 @@ const ownedChildrenSettleWindow = 5 * time.Second
 // ErrCompletionUnverified marks a RequireCompletedChildren turn whose result
 // does not count: work the agent started was still running when it ended, or
 // the probe could not tell. The group is stopped after the probe either way.
+// The Result beside this error may carry the finished turn's structured output,
+// so a caller can read an escalation out of it. That output never counts as a
+// success, and a caller may read only what it explicitly decides to keep.
 var ErrCompletionUnverified = errors.New("native check completion is unverified")
 
 type nativeAgentCommand struct {

@@ -173,6 +173,29 @@ func boundedPromptText(text string, maxBytes int) string {
 	return text
 }
 
+// refusedRepairResult is what a repair turn refused for work it left running
+// keeps of its report: only its needs_decision questions. A question escalates
+// to a person and is never proof, while the scenarios, commands and summary
+// would each stand as evidence the turn did not finish. Nothing but the
+// questions is copied, and a result with none, or output that does not parse,
+// keeps nothing.
+func refusedRepairResult(refused *agent.Result) *agent.Result {
+	if refused == nil || refused.Output == nil {
+		return &agent.Result{}
+	}
+	var parsed struct {
+		NeedsDecision []string `json:"needs_decision"`
+	}
+	if err := json.Unmarshal(refused.Output, &parsed); err != nil || len(parsed.NeedsDecision) == 0 {
+		return &agent.Result{}
+	}
+	kept, err := json.Marshal(parsed)
+	if err != nil {
+		return &agent.Result{}
+	}
+	return &agent.Result{Output: kept}
+}
+
 // repairDecisionFindings turns a repair turn's needs_decision entries into
 // ask-user findings. Not every adapter enforces the schema's bounds, so they are
 // applied again here. A result that does not parse asks nothing: the summary
@@ -391,8 +414,9 @@ func focusedRecheckSection(last Findings, repairedPaths []string, isOnSameHead b
 // The driver's guidance stays apart from the operator's, as in
 // budgetCutGuidanceSection; the budget-cut findings' own notes are rendered there.
 // isRepairRefused says the repair turn left work running, so its report was
-// discarded: the receipt then says so and treats every bounded command's
-// allowance as possibly spent, since which commands it ran is unknown.
+// discarded apart from its questions: the receipt then says so and treats
+// every bounded command's allowance as possibly spent, since which commands it
+// ran is unknown.
 func repairReceiptSection(sctx *pipeline.StepContext, repairReport string, commands []repairCommand, isRepairRefused bool) string {
 	var userGuidance, driverGuidance []string
 	if findings, err := types.ParseFindingsJSON(sctx.PreviousFindings); err == nil {
@@ -404,7 +428,7 @@ func repairReceiptSection(sctx *pipeline.StepContext, repairReport string, comma
 	var b strings.Builder
 	b.WriteString("\n\nExecution receipt from the repair turn on this head (it changed nothing, so it ran on this exact source):\n")
 	if isRepairRefused {
-		b.WriteString("The repair turn left work running when it ended, so no-mistakes stopped that work and discarded the turn's whole report. Which commands it ran, and their results, is unknown.\n")
+		b.WriteString("The repair turn left work running when it ended, so no-mistakes stopped that work and discarded the turn's report, except the questions it asked, which go to the operator. Which commands it ran, and their results, is unknown.\n")
 	} else {
 		report := sanitizePromptMultilineText(repairReport)
 		if report == "" {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -133,6 +134,30 @@ func (a *codexAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error)
 		}
 		return res
 	}
+	// finishedResult builds the Result of the turn's final message. The success
+	// path returns it, and so does a turn the owned-children check refused after
+	// it finished (ErrCompletionUnverified).
+	finishedResult := func() (*Result, error) {
+		// Codex's strict output mode treats every property as required after
+		// addAdditionalPropertiesFalse, but it may still omit properties that were
+		// optional in the caller's schema. The normalized schema makes those fields
+		// nullable; materialize them as null before the shared validator sees the
+		// response so omission remains compatible without weakening required fields.
+		message := codexFillNullableRequiredFields(lastMessage, opts.JSONSchema)
+		res, err := finalizeTextResult("codex", message, validationSchema, usage)
+		if res != nil {
+			res.SessionID = threadID
+			res.Resumed = resumeID != ""
+			// codex reports usage cumulatively across a resumed thread and does not
+			// surface cache-creation cost, so mark both so the pipeline records
+			// correct per-round deltas and an honest unknown for cache creation.
+			res.SessionUsageCumulative = true
+			m := metrics.metrics()
+			res.Metrics = &m
+			res.Model, res.ModelProvider = resolveCodexModel(threadID, time.Now())
+		}
+		return res, err
+	}
 	if err := parseCodexEvents(ctx, started.stdout, opts.OnChunk, &usage, &lastMessage, &resultReceived, &codexErr, &threadID, metrics); err != nil {
 		err = started.waitAfterParseError(err)
 		if !started.closedByWaitDelay(err) || lastMessage == "" || codexErr != "" {
@@ -183,27 +208,15 @@ func (a *codexAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error)
 			retErr = NewSafetyRefusal(retErr, SessionRef{ID: threadID, Agent: a.Name()})
 		}
 		emitAgentExited(opts, "codex", pid, retErr)
+		if errors.Is(waitErr, ErrCompletionUnverified) && !isRefusal && isResultFinished {
+			if res, finishErr := finishedResult(); finishErr == nil {
+				return res, retErr
+			}
+		}
 		return partialResult(), retErr
 	}
 
-	// Codex's strict output mode treats every property as required after
-	// addAdditionalPropertiesFalse, but it may still omit properties that were
-	// optional in the caller's schema. The normalized schema makes those fields
-	// nullable; materialize them as null before the shared validator sees the
-	// response so omission remains compatible without weakening required fields.
-	lastMessage = codexFillNullableRequiredFields(lastMessage, opts.JSONSchema)
-	res, err := finalizeTextResult("codex", lastMessage, validationSchema, usage)
-	if res != nil {
-		res.SessionID = threadID
-		res.Resumed = resumeID != ""
-		// codex reports usage cumulatively across a resumed thread and does not
-		// surface cache-creation cost, so mark both so the pipeline records
-		// correct per-round deltas and an honest unknown for cache creation.
-		res.SessionUsageCumulative = true
-		m := metrics.metrics()
-		res.Metrics = &m
-		res.Model, res.ModelProvider = resolveCodexModel(threadID, time.Now())
-	}
+	res, err := finishedResult()
 	emitAgentExited(opts, "codex", pid, err)
 	return res, err
 }
