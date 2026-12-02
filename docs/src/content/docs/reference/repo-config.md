@@ -452,6 +452,16 @@ no-mistakes does not guess whether an arbitrary shell string is "too broad" - th
 When set, the test step runs this exact command first as the baseline and checks the exit code.
 Machine-local [`repository_overrides.commands`](/no-mistakes/reference/global-config/#machine-local-commands) can add checks and lower its scheduling priority without replacing this command.
 When the baseline passes or is absent, the agent then derives targeted end-user scenarios and drives the product itself under the same targeted-validation contract.
+A passing command can say that no check reads the changed files, as for a change to documentation alone, by printing this line on a line of its own:
+
+```text
+no-mistakes: no check reads the changed files
+```
+
+When no file the change touches holds product code, as the [Test step](/no-mistakes/reference/pipeline-steps/#test) defines it, the Test step starts no agent, logs one line saying so, and records the skip with no verdict and no scenario, so the PR attestation carries no `live_validation`.
+A change that touches product code still gets the agent, because the line comes from running the change's own code.
+The line counts only from this command run whole, never from [`commands.test_focused`](#commandstest_focused) or a machine-local check, and it skips nothing on a re-check after a repair that follows a live check, which keeps that live check's scenarios on the record.
+The command decides when to print it, for example by listing the files changed since the base branch.
 A non-zero exit parks the Test step for repair with no live check. Approving that gate completes the step with no live check on that head, so its attestation carries no `live_validation`, and records an explicit override on the step and on the PR attestation; the [`require-no-mistakes`](/no-mistakes/reference/pipeline-steps/#pipeline-step-attestation) check treats that as non-compliant unless [`test.allow_approve_over_failure`](#testallow_approve_over_failure) is set.
 
 ### commands.test_focused
