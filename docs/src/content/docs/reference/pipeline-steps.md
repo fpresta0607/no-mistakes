@@ -177,12 +177,15 @@ AI code review of your diff. This is probabilistic evidence, not a security or c
   Risk fields still describe the whole branch: the prompt hands the rereview the previous `risk_level` and asks it to change that only for what the repair changed.
 - Reports the run's follow-ups once, from every review round, each once.
   Where the PR body publishes finding text ([`pr.publish_intent`](/no-mistakes/reference/repo-config/#prpublish_intent)), the PR step files them as one follow-up issue and the PR's Pipeline section links it.
+  GitHub is the one forge that files such an issue, so on another forge nothing is filed or linked.
   A run files at most one such issue however often its PR step runs, and a run with no follow-ups files none.
   A retry that carries the Review step reuses the issue its source run filed for those rounds rather than filing another.
   Where the PR body withholds finding text, no issue is filed: the follow-ups stay in the run's record, and the Pipeline section says only how many the run kept and that `no-mistakes axi logs --step review` lists them.
   A forge that cannot file issues, an issue create that fails, or a run record that cannot be read or written is logged and never fails the step.
 - Keeps a finding a person declined settled while its code is unchanged.
-  A finding a person left unselected when they answered a gate with `fix`, including one named with `--ignore`, does not park a later round of the same Review step, whether that round reports it again or carries it as outstanding, while the diff from the head the declining round reviewed to the current head leaves the finding's line and the three lines on either side alone.
+  A finding a person left unselected when they answered a gate with `fix`, including one named with `--ignore`, does not park a later round of the same Review step, whether that round reports it again or carries it as outstanding, while the diff to the current head leaves the finding's line and the three lines on either side alone.
+  That diff starts at the head the finding's recorded line refers to: a carried finding keeps the line it was reported at, so this is the head of the round that reported it, the first of the unbroken run of rounds up to the declining one that hold it unchanged, not of a later round that only carried it.
+  A report of it again, at the same line or moved, is dropped only when its own line at the current head also lies in code that diff leaves alone, so the same words on a changed line still count.
   The finding's file must exist at both heads and its line within that file, and a finding with no line settles only while its whole file is unchanged.
   A finding with no file, a finding the person chose to fix in any round or one matching it apart from its line, a review question and a pipeline notice never settle this way, and a change to that code, or any doubt reading it, makes the finding count again.
   So a second gate on the same step needs no second acceptance of a finding the person already declined.

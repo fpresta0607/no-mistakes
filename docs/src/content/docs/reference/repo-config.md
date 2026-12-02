@@ -323,7 +323,6 @@ Recorded validation output can quote or paraphrase the full intent, so when publ
 This includes finding descriptions, risk rationale, testing summaries, scenario names and evidence, fix summaries, errors, review conversations, and embedded or attached Test artifacts.
 The PR step also skips evidence-branch publication while validation publication is off.
 The same switch decides the [Review follow-up issue](/no-mistakes/reference/pipeline-steps/#review), which publishes finding text too.
-With publication on, the PR step files the run's review follow-ups as one issue and the body links it.
 With publication off, no issue is filed, the follow-ups stay in the local run record, and the body says only how many notes the run kept and that `no-mistakes axi logs --step review` reads them.
 The body instead reports step lifecycle statuses and recorded finding counts with an explicit withholding notice; the machine-readable attestation retains its original head binding, statuses, override metadata, and live-validation counts.
 A Test step that completed at [`test_live_check_budget`](/no-mistakes/reference/global-config/#test_live_check_budget) still names the cut on its status line, built only from the step's own record: the budget and the passed, failed, and untested counts, never a scenario name or other agent text.
