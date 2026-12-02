@@ -19,7 +19,7 @@ func ForgeUnavailableOutcome(err error) *StepOutcome {
 			Action:   types.ActionAskUser,
 			Description: fmt.Sprintf("The PR step could not create or update the pull request because the forge could not be reached or could not serve the call: %s. "+
 				"The branch head is already pushed and unchanged. "+
-				"Once the forge answers again, respond with fix selecting this notice to run only the PR step again, with no earlier step repeated. A fix sent while the forge still fails parks here again. Or abort.", cause),
+				"Once the forge answers again, respond with fix selecting this notice to run only the PR step again, with no earlier step repeated. A fix sent while the forge still fails parks here again. If the cause is a missing gh login instead, log in, then fix. Or abort.", cause),
 		}},
 	})
 	return &StepOutcome{NeedsApproval: true, Findings: findings}

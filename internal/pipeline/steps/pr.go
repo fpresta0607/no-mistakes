@@ -178,8 +178,14 @@ func (s *PRStep) publish(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 		if sctx.Fixing {
 			return nil, fmt.Errorf("the availability check failed on a retry after a forge outage, so the forge is treated as still unavailable: %w (%w)", err, scm.ErrConnection)
 		}
-		if err := refuseSkipWithClosingIssues(sctx, err.Error()); err != nil {
-			return nil, err
+		// A --closes run cannot skip the pull request, and the same entry may be
+		// an outage, so it parks on the outage notice instead of failing: a fix
+		// retries the check once the forge or the login is back.
+		if refuseErr := refuseSkipWithClosingIssues(sctx, err.Error()); refuseErr != nil {
+			if errors.Is(refuseErr, errClosingIssuesNeedPR) {
+				return nil, fmt.Errorf("the availability check failed on a --closes run, which cannot skip the pull request, so the forge is treated as unavailable (gh prints the same entry for an outage as for a missing login, so log in again if it is the login): %w (%w)", err, scm.ErrConnection)
+			}
+			return nil, refuseErr
 		}
 		sctx.Log(fmt.Sprintf("skipping PR creation: %v", err))
 		logSuppliedPRTextUnused(sctx, "PR creation was skipped")

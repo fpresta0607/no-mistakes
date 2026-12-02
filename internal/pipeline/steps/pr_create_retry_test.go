@@ -371,6 +371,103 @@ func TestPRStep_FixWhileTheForgeStillFailsParksAgain(t *testing.T) {
 	}
 }
 
+// A --closes run cannot skip its pull request, and gh's auth status prints the
+// same invalid-token entry during an outage as for a bad login, so a first-pass
+// availability failure parks on the outage notice instead of ending the run
+// failed with no route on, and a fix once gh answers publishes the closing PR
+// (issue #424).
+func TestPRStep_ClosesRunWhoseFirstAuthProbeFailsParksAndFixPublishes(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	database, p, run, repo, dir, statePath, env := setupCIGateReconcileTest(t)
+	if err := database.UpdateRunClosingIssueRefs(run.ID, []string{"95"}); err != nil {
+		t.Fatal(err)
+	}
+	fixEnv, countPath := prCreateFailureEnv(t, env, 0, "", false)
+	firstEnv := append(append([]string{}, fixEnv...), "FAKE_CLI_AUTH_ERR=The token in default is invalid.")
+	prParked := make(chan struct{}, 1)
+	ciParked := make(chan struct{}, 1)
+	emit := func(event ipc.Event) {
+		if event.Type != ipc.EventStepCompleted || event.StepName == nil || event.Status == nil || *event.Status != string(types.StepStatusAwaitingApproval) {
+			return
+		}
+		parked := ciParked
+		if *event.StepName == types.StepPR {
+			parked = prParked
+		}
+		select {
+		case parked <- struct{}{}:
+		default:
+		}
+	}
+	exec := pipeline.NewExecutor(database, p, &config.Config{Agent: types.AgentClaude, CITimeout: 80 * time.Millisecond}, &mockAgent{name: "test"}, []pipeline.Step{
+		fixRoundEnvStep{step: &PRStep{createRetryDelays: testPRCreateRetryDelays}, env: firstEnv, fixEnv: fixEnv},
+		reconcileEnvStep{step: &CIStep{pollIntervalOverride: 10 * time.Millisecond}, env: fixEnv},
+	}, emit)
+	exec.SetGateReconcileTimings(20*time.Millisecond, 5*time.Second)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- exec.Execute(ctx, run, repo, dir)
+	}()
+	t.Cleanup(func() {
+		cancel(pipeline.ErrDaemonShutdown)
+		<-finished
+	})
+
+	// Act
+	select {
+	case <-prParked:
+	case err := <-done:
+		t.Fatalf("PR step did not park: Execute() returned %v", err)
+	}
+	parkedSteps, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parkedFindings string
+	for _, step := range parkedSteps {
+		if step.StepName == types.StepPR && step.FindingsJSON != nil {
+			parkedFindings = *step.FindingsJSON
+		}
+	}
+	if err := exec.Respond(types.StepPR, types.ActionFix, []string{types.FindingIDPRForgeUnavailable}); err != nil {
+		t.Fatalf("Respond(fix) error = %v", err)
+	}
+	select {
+	case <-ciParked:
+	case err := <-done:
+		t.Fatalf("CI step did not park after the fix: Execute() returned %v", err)
+	}
+	if err := os.WriteFile(statePath, []byte("MERGED\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	executeErr := <-done
+
+	// Assert
+	if !pipeline.HasForgeUnavailable(parkedFindings) || !strings.Contains(parkedFindings, "--closes") {
+		t.Fatalf("parked PR findings = %q, want pr-forge-unavailable naming the --closes availability failure", parkedFindings)
+	}
+	if executeErr != nil {
+		t.Fatalf("Execute() error = %v", executeErr)
+	}
+	if got := readPRCreateCount(t, countPath); got != 1 {
+		t.Fatalf("gh pr create ran %d times, want 1", got)
+	}
+	if body, err := os.ReadFile(countPath + ".opened"); err != nil || !strings.Contains(string(body), "#95") {
+		t.Fatalf("opened PR body = %q (%v), want the closing reference to #95", body, err)
+	}
+	persisted, err := database.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status != types.RunCompleted || persisted.PRURL == nil || *persisted.PRURL != "https://github.com/test/repo/pull/42" {
+		t.Fatalf("run status=%s PR=%v, want completed with pull/42", persisted.Status, deref(persisted.PRURL))
+	}
+}
+
 // A pull request found on the branch after a failed create may be one the
 // author opened in the meantime, not the run's own. Adopting it would report
 // success without the run's body and attestation, so the step fails instead.

@@ -235,7 +235,7 @@ func readPRBodyFile(t *testing.T, path string) string {
 
 // A run carrying --closes must not skip publication because the PR host is
 // unavailable: nothing would close the requested issues. Without --closes the
-// step still skips.
+// step still skips. A failed availability check parks, every other case fails.
 func TestPRStep_ClosesFailsInsteadOfSkippingWhenHostUnavailable(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -267,6 +267,14 @@ func TestPRStep_ClosesFailsInsteadOfSkippingWhenHostUnavailable(t *testing.T) {
 				if refs == nil {
 					if err != nil || outcome == nil || !outcome.Skipped {
 						t.Fatalf("outcome = %+v, err = %v; want skipped", outcome, err)
+					}
+					return
+				}
+				// gh prints the same entry for an outage as for a bad login,
+				// so the probe's failure parks a --closes run for a retry.
+				if tc.name == "unauthenticated" {
+					if err != nil || outcome == nil || !outcome.NeedsApproval || !pipeline.HasForgeUnavailable(outcome.Findings) {
+						t.Fatalf("outcome = %+v, err = %v; want a pr-forge-unavailable park", outcome, err)
 					}
 					return
 				}
