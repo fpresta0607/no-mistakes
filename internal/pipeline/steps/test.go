@@ -189,6 +189,9 @@ func (s *TestStep) execute(sctx *pipeline.StepContext, desktop string) (*pipelin
 	var repairReport string
 	var repairCommands []repairCommand
 	var repairScenarios []types.TestScenario
+	// isRepairRefused is true when the repair turn left work running, so its
+	// report was discarded and which commands it ran is unknown.
+	var isRepairRefused bool
 	var repairCut error
 	// repaired is true when a repair turn ran, which is what lets this execution
 	// re-run only what the failure and the repair touch.
@@ -232,7 +235,7 @@ Rules:
 			baseSHA,
 			sctx.Run.HeadSHA,
 			testRunbookSections(sctx),
-			hostGuidance+testDesktopGuidance(desktop),
+			hostGuidance+testDesktopGuidance(desktop)+testWindowsStopGuidance(desktop),
 			maxRepairCommands,
 			fixSummaryRules(sctx, s.Name()),
 			historySection,
@@ -264,6 +267,7 @@ Previous test findings to address:
 				result, runErr := sctx.RunAgentBudget(sctx.Ctx, fixTimeout, testAgentWorkingTimeout(sctx), errTestAgentTimeout, runOpts)
 				if errors.Is(runErr, agent.ErrCompletionUnverified) && !errors.Is(runErr, errTestAgentTimeout) {
 					sctx.Log(fmt.Sprintf("the repair turn left work running, so its report is discarded and its edits are kept: %v", runErr))
+					isRepairRefused = true
 					return &agent.Result{}, nil
 				}
 				if runErr != nil {
@@ -499,7 +503,7 @@ Rules:
 		evidencePrompt += focusedRecheckSection(lastCheck, repairedPaths, isOnSameHead)
 		if isOnSameHead {
 			hasBaselineRerun = len(baseline.results) > 0 && baseline.focused == nil
-			evidencePrompt += repairReceiptSection(sctx, repairReport, repairCommands)
+			evidencePrompt += repairReceiptSection(sctx, repairReport, repairCommands, isRepairRefused)
 			if hasBaselineRerun {
 				evidencePrompt += "\n- The configured test checks named above ran again in this execution on this head, after the repair, and passed. Do not describe the baseline as retained, reused or not repeated."
 			}

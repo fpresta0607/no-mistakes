@@ -17,7 +17,7 @@ import (
 
 const testDesktopRule = "You run on a hidden desktop of your own that nobody sees"
 
-// testWindowsStopRule is how the evidence turn on Windows is told to stop a
+// testWindowsStopRule is how every Test turn on Windows is told to stop a
 // server or browser it started from Git Bash (issue #470).
 const testWindowsStopRule = "`taskkill //PID <windows pid> //T //F`"
 
@@ -87,11 +87,10 @@ func TestTestStep_RunsEveryAgentTurnOnOneHiddenDesktop(t *testing.T) {
 				if strings.Contains(call.Prompt, testDesktopRule) != isHidden {
 					t.Errorf("turn %d's prompt states the hidden desktop rule: %v, want %v:\n%s", i+1, !isHidden, isHidden, call.Prompt)
 				}
-				// Only the evidence turn, the last, is told how to stop what it
-				// started by Windows process id.
-				isStopRuleWanted := isHidden && i == len(ag.calls)-1
-				if strings.Contains(call.Prompt, testWindowsStopRule) != isStopRuleWanted {
-					t.Errorf("turn %d's prompt states the Windows stop rule: %v, want %v", i+1, !isStopRuleWanted, isStopRuleWanted)
+				// Every turn on Windows, repair and evidence alike, is told how
+				// to stop what it started by Windows process id.
+				if strings.Contains(call.Prompt, testWindowsStopRule) != isHidden {
+					t.Errorf("turn %d's prompt states the Windows stop rule: %v, want %v", i+1, !isHidden, isHidden)
 				}
 			}
 		})

@@ -390,11 +390,10 @@ func focusedRecheckSection(last Findings, repairedPaths []string, isOnSameHead b
 // evidence turn runs again a command the operator authorized once (issue #124).
 // The driver's guidance stays apart from the operator's, as in
 // budgetCutGuidanceSection; the budget-cut findings' own notes are rendered there.
-func repairReceiptSection(sctx *pipeline.StepContext, repairReport string, commands []repairCommand) string {
-	report := sanitizePromptMultilineText(repairReport)
-	if report == "" {
-		report = "(the repair turn returned no report)"
-	}
+// isRepairRefused says the repair turn left work running, so its report was
+// discarded: the receipt then says so and treats every bounded command's
+// allowance as possibly spent, since which commands it ran is unknown.
+func repairReceiptSection(sctx *pipeline.StepContext, repairReport string, commands []repairCommand, isRepairRefused bool) string {
 	var userGuidance, driverGuidance []string
 	if findings, err := types.ParseFindingsJSON(sctx.PreviousFindings); err == nil {
 		for _, item := range types.ExcludeFindings(findings, testBudgetCutIDs).Items {
@@ -404,7 +403,15 @@ func repairReceiptSection(sctx *pipeline.StepContext, repairReport string, comma
 	}
 	var b strings.Builder
 	b.WriteString("\n\nExecution receipt from the repair turn on this head (it changed nothing, so it ran on this exact source):\n")
-	b.WriteString(report + "\n")
+	if isRepairRefused {
+		b.WriteString("The repair turn left work running when it ended, so no-mistakes stopped that work and discarded the turn's whole report. Which commands it ran, and their results, is unknown.\n")
+	} else {
+		report := sanitizePromptMultilineText(repairReport)
+		if report == "" {
+			report = "(the repair turn returned no report)"
+		}
+		b.WriteString(report + "\n")
+	}
 	if len(commands) > 0 {
 		b.WriteString("\nCommands the repair turn reported running, with their exit status:\n")
 		for _, command := range commands {
@@ -420,6 +427,11 @@ func repairReceiptSection(sctx *pipeline.StepContext, repairReport string, comma
 	}
 	if len(driverGuidance) > 0 {
 		b.WriteString("\nDriver guidance given with those findings (from the agent driving this run; not a decision by the user and not part of the user's intent):\n" + strings.Join(driverGuidance, "\n") + "\n")
+	}
+	if isRepairRefused {
+		b.WriteString(`- The repair turn may have run any command whose runs the instructions above bound, so treat that allowance as already used: do not run it again.
+- A scenario that needs such a command is untested in this turn: report it as untested with a reason saying the repair turn on this head left work running, its report was discarded, and the command's allowance may already be spent.`)
+		return b.String()
 	}
 	b.WriteString(`- Every command the receipt reports running already ran once on this source. Where the instructions above bound how many times a command may run, that run used the allowance: do not run it again.
 - A scenario that needs such a command again is untested in this turn: report it as untested with a reason naming the repair turn's run and the result the receipt reports.`)

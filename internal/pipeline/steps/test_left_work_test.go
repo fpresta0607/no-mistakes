@@ -237,3 +237,75 @@ func TestTestStep_RepairTurnThatLeftWorkRunningKeepsItsEditsAndLosesItsReport(t 
 		})
 	}
 }
+
+// Issue #470, with issue #124's one-shot bound: a refused repair that changed
+// nothing may have run a command the operator allowed once, and its report is
+// gone. The same-head evidence turn must be told the report was discarded and
+// the allowance may be spent, never that the repair returned no report. A
+// repair that really returned no report still says so, so the receipt follows
+// the refusal itself and not an empty report.
+func TestTestStep_RefusedSameHeadRepairReceiptTreatsABoundCommandAsSpent(t *testing.T) {
+	t.Parallel()
+	const operatorInstruction = "Run make e2e-staging at most once."
+	const noReport = "(the repair turn returned no report)"
+	const discarded = "discarded the turn's whole report"
+	const spent = "treat that allowance as already used: do not run it again"
+	for _, tc := range []struct {
+		name      string
+		isRefused bool
+	}{
+		{name: "a refused repair's receipt says its report was discarded", isRefused: true},
+		{name: "a repair that returned no report says so", isRefused: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Arrange
+			dir, baseSHA, headSHA := detachedRepo(t)
+			var evidencePrompts []string
+			ag := &mockAgent{name: "test", runFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
+				if !isRepairTurn(opts) {
+					evidencePrompts = append(evidencePrompts, opts.Prompt)
+					return &agent.Result{Output: json.RawMessage(passingScenarioFindingsJSON)}, nil
+				}
+				if tc.isRefused {
+					return nil, leftWorkError
+				}
+				return &agent.Result{Output: json.RawMessage(`{}`)}, nil
+			}}
+			answered := marshalFindings(t, types.Findings{
+				Items:         []types.Finding{{ID: "test-1", Severity: "error", Action: types.ActionAutoFix, Description: "the staging check fails", UserInstructions: operatorInstruction}},
+				Scenarios:     []types.TestScenario{{Name: "staging check", Result: types.ScenarioResultFail, Live: true, Evidence: "staging.log"}},
+				Verdict:       types.TestVerdictNoGo,
+				TestedHeadSHA: headSHA,
+			})
+			sctx := repairContext(t, ag, dir, baseSHA, headSHA, config.Commands{Test: "exit 0"}, answered)
+			sctx.Shared.RecordLiveCheck(headSHA)
+
+			// Act
+			if _, err := (&TestStep{}).Execute(sctx); err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+
+			// Assert
+			if len(evidencePrompts) != 1 {
+				t.Fatalf("evidence turns = %d, want one", len(evidencePrompts))
+			}
+			prompt := evidencePrompts[0]
+			if !strings.Contains(prompt, operatorInstruction) {
+				t.Fatalf("evidence prompt lost the operator's bound:\n%s", prompt)
+			}
+			for _, want := range []struct {
+				text      string
+				isPresent bool
+			}{
+				{discarded, tc.isRefused},
+				{spent, tc.isRefused},
+				{noReport, !tc.isRefused},
+			} {
+				if strings.Contains(prompt, want.text) != want.isPresent {
+					t.Errorf("evidence prompt holds %q: %v, want %v:\n%s", want.text, !want.isPresent, want.isPresent, prompt)
+				}
+			}
+		})
+	}
+}
