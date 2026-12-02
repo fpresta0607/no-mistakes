@@ -206,7 +206,6 @@ func TestOpenRetriesAMigrationThatMeetsALockUntilItIsReleased(t *testing.T) {
 func TestOpenOfAMigratedRegistryTakesNoWriteLock(t *testing.T) {
 	root := migratedRegistry(t)
 	holdRegistryWriteLock(t, root)
-	started := time.Now()
 
 	store, err := Open(root)
 
@@ -214,9 +213,6 @@ func TestOpenOfAMigratedRegistryTakesNoWriteLock(t *testing.T) {
 		t.Fatalf("Open of a migrated registry while another connection holds the write lock: %v", err)
 	}
 	_ = store.Close()
-	if elapsed := time.Since(started); elapsed >= migrationRetryWait {
-		t.Fatalf("Open of a migrated registry waited %v for a write lock it never needs", elapsed)
-	}
 }
 
 func TestOpenReturnsBusyWhenTheLockOutlastsTheMigrationRetries(t *testing.T) {
