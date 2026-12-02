@@ -254,7 +254,7 @@ Model and reasoning effort per agent, in one common spelling. no-mistakes maps e
 
 |         |                                                                                     |
 | ------- | ----------------------------------------------------------------------------------- |
-| Type    | `map[string]{model, effort, quota_provider}`                                         |
+| Type    | `map[string]{model, effort, quota_provider, lean_start}`                             |
 | Keys    | `claude`, `codex`, `grok`, `rovodev`, `opencode`, `pi`, `copilot`, `antigravity`, `cursor`, `devin`, `acp:<target>` |
 | Default | Empty (every harness keeps its own defaults)                                        |
 
@@ -311,6 +311,30 @@ agent_args_override:
     - -m
     - o3
 ```
+
+#### lean_start
+
+A `claude` entry may set `lean_start: true` to start each gate turn without your skill list and without the text that start hooks add, since the step's prompt already says what to do.
+It is off by default, global-only like the rest of `agent_config`, and refused at config load for every other agent.
+
+```yaml
+agent_config:
+  claude:
+    lean_start: true
+```
+
+Each turn then gets `--disable-slash-commands`, which drops every skill and command, the repository's own included.
+Claude Code has no switch for start hooks alone, so no-mistakes reads `claude plugin list --json` where the turn runs and turns off, for that turn only, each enabled plugin whose hooks are all `SessionStart` hooks and which runs no MCP or LSP server, through a `--settings` overlay that sets its `enabledPlugins` entry to false.
+The step log names the plugins it turned off.
+Every hook that guards tool use still runs: nothing stops hooks as a whole (`--bare`, `--safe-mode` or `disableAllHooks`), a plugin with any other hook stays on, and a plugin whose hooks cannot be read stays on.
+
+Two kinds of start text stay:
+
+- A plugin that hooks session start and anything else keeps its start text, because turning it off would stop its other hooks too.
+- A `SessionStart` hook in a settings file (user, project or local) keeps its text, because Claude Code merges the hooks of every settings file and no overlay can take one out.
+
+When `agent_args_override.claude` passes its own `--settings`, no plugin is turned off, since a second `--settings` would replace yours, and when the plugins cannot be listed the turn starts with them all.
+The skill list goes in both cases.
 
 ### Per-run Pi profiles
 

@@ -213,6 +213,46 @@ func TestRepoConfigCannotSetAgentConfig(t *testing.T) {
 	}
 }
 
+// TestLoadGlobal_AgentConfigLeanStart covers agent_config.<agent>.lean_start:
+// off unless set, accepted alone without a model or effort, kept for a claude
+// review agent, and refused for every harness but claude.
+func TestLoadGlobal_AgentConfigLeanStart(t *testing.T) {
+	cfg := Merge(writeGlobalConfig(t, "agent_config:\n  claude:\n    lean_start: true\n  codex:\n    model: gpt-5.4\n"), &RepoConfig{})
+	if !cfg.AgentLeanStartFor(types.AgentClaude) {
+		t.Fatal("lean_start set alone on claude was dropped")
+	}
+	if cfg.AgentLeanStartFor(types.AgentCodex) {
+		t.Fatal("lean_start is on for codex, which did not set it")
+	}
+	if review := cfg.ForReviewAgent(ReviewAgent{Agent: types.AgentClaude}); !review.AgentLeanStartFor(types.AgentClaude) {
+		t.Fatal("a claude review agent lost lean_start")
+	}
+	if Merge(DefaultGlobalConfig(), &RepoConfig{}).AgentLeanStartFor(types.AgentClaude) {
+		t.Fatal("lean_start is on by default")
+	}
+	if !strings.Contains(defaultConfigYAML, "lean_start") {
+		t.Fatal("default config.yaml does not document lean_start")
+	}
+	for _, name := range []string{"codex", "pi", "opencode", "acp:cursor"} {
+		err := loadGlobalConfigError(t, "agent_config:\n  "+name+":\n    lean_start: true\n")
+		if !strings.Contains(err.Error(), "lean_start is supported for claude only") {
+			t.Errorf("%s: err = %v, want the claude-only refusal", name, err)
+		}
+	}
+}
+
+// TestRepoConfigCannotSetLeanStart keeps lean_start on the operator's machine
+// with the rest of agent_config.
+func TestRepoConfigCannotSetLeanStart(t *testing.T) {
+	repo, err := LoadRepoFromBytes([]byte("agent_config:\n  claude:\n    lean_start: true\n"))
+	if err != nil {
+		t.Fatalf("LoadRepoFromBytes: %v", err)
+	}
+	if Merge(DefaultGlobalConfig(), repo).AgentLeanStartFor(types.AgentClaude) {
+		t.Fatal("a repo config turned lean_start on")
+	}
+}
+
 // TestDefaultConfigYAML_DocumentsAgentConfig keeps the shipped config commentary
 // honest about the field that replaces knowing each harness's own flag.
 func TestDefaultConfigYAML_DocumentsAgentConfig(t *testing.T) {

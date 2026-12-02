@@ -95,6 +95,12 @@ type claudeAgent struct {
 	// disableProjectSettings is the resolved, trusted-only opt-out. When true,
 	// buildArgs suppresses claude's project-level settings/memory surface.
 	disableProjectSettings bool
+	// isLeanStart starts each turn without the operator's skill list and the
+	// text of plugin start hooks (leanStartArgs).
+	isLeanStart bool
+	// listPlugins stands in for `claude plugin list --json` in tests. Nil runs
+	// the configured binary.
+	listPlugins func(ctx context.Context, opts RunOpts) ([]byte, error)
 	// providerAnswers probes the model API endpoint before a retry after a
 	// failure in which the provider never answered. Nil keeps such a retry on
 	// the plain backoff and step-budget rule.
@@ -186,7 +192,7 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 	if opts.Session != nil {
 		resumeID = opts.Session.ID
 	}
-	args := a.buildArgs(opts.JSONSchema, resumeID)
+	args := append(a.buildArgs(opts.JSONSchema, resumeID), a.leanStartArgs(ctx, opts)...)
 	cmd := exec.CommandContext(ctx, a.bin, args...)
 	cmd.Dir = opts.CWD
 	// Claude Code print mode documents text stdin as its non-interactive
