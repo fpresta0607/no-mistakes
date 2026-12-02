@@ -684,7 +684,7 @@ Eligible validation steps also pin their freshly resolved diff base across the l
 
 Before retrying, the executor proves that the run and worktree head SHA, recorded base SHA, effective configuration, completed-step records/rounds and evidence-file hashes still match their pre-attempt snapshot. The worktree must be clean before and after the attempt, including untracked and ignored files. Missing or changed proof refuses the retry and fails normally: no in-run restart is attempted; start a fresh run for full validation from step 1. Partial edits, commits or evidence from a crashed attempt are never silently discarded or certified. The log records the `agent_invocation` retry or proof refusal; an exhausted retry still fails with its agent diagnostic.
 
-A hang cut by the default invocation budget can qualify. A non-default agent timeout, or any still-working cap, disables timeout-based crash retries; the shipped timeout values count as unconfigured even when the generated config writes them explicitly. Process exits can still qualify. Test budget cuts that already park for an operator decision remain parked, not automatically retried.
+A hang cut by the default invocation budget can qualify. A non-default agent timeout, or any configured still-working cap, disables timeout-based crash retries; the shipped timeout values and Document's default still-working cap count as unconfigured even when the generated config writes them explicitly. Process exits can still qualify. Test budget cuts that already park for an operator decision remain parked, not automatically retried.
 
 Fix rounds, review-answer/coverage continuations, conflict resolution, custom gates, Intent and Push/PR/CI delivery are not replayed or retried. This budget is separate from `auto_fix`, is not replenished by approval rounds, and is disabled for the remainder of a run resumed after daemon recovery; a later agent crash fails that step normally. It does not continue a terminal run: [`axi retry`](/reference/cli/#axi-retry) is the separate manual continuation, using the shared `agent_invocation` cause and its own checkpoint proofs. Timeout cuts do not acquire that cause, and parser rejections remain terminal. It is global-only: repository config and environment variables cannot enable it.
 
@@ -708,7 +708,7 @@ Stall budget for one pipeline agent invocation that does not already have a more
 This is the default-by-construction budget: Document, Lint, Rebase conflict repair, PR drafting, CI auto-fix, and any future agent-spawning step are bounded even if they forget to install their own timer.
 Review still uses [`review_agent_timeout`](#review_agent_timeout) for each review or fix invocation, Test still uses [`test_agent_timeout`](#test_agent_timeout) per invocation, and Intent keeps its five-minute extraction cap; any existing deadline is honored rather than capped.
 A silent invocation is cancelled when this budget expires.
-An invocation that is still producing output at expiry, or whose agent subprocess is still running a child process it started after its last output, such as a test suite a tool call launched, continues only when [`agent_working_timeout`](#agent_working_timeout) is set.
+An invocation that is still producing output at expiry, or whose agent subprocess is still running a child process it started after its last output, such as a test suite a tool call launched, continues only up to [`agent_working_timeout`](#agent_working_timeout), which is unset except for Document.
 It may then continue until it goes quiet with no live child process for 10 minutes (the shipped [`step_quiet_warning`](#step_quiet_warning) default, fixed regardless of that setting; this budget itself when it is shorter) or until that cap, whichever comes first.
 With the cap unset, the turn stops at this budget.
 There is no hidden multiple of this budget.
@@ -748,22 +748,23 @@ A bare context cancellation is omitted because it adds no evidence.
 Accepts any positive Go `time.ParseDuration` string: `5m`, `30m`, `1h`, etc.
 Non-positive values are rejected when loading the global config.
 Raise it when those turns routinely stay quiet longer than this budget.
-With [`agent_working_timeout`](#agent_working_timeout) unset, this budget also stops a turn that is still working, so set that cap when busy turns are cut here.
+With [`agent_working_timeout`](#agent_working_timeout) unset, this budget also stops a turn that is still working, in Document too once this budget is `1h` or more, so set that cap when busy turns are cut here.
 It is global-only: repository config and environment variables cannot override it.
 
 ### agent_working_timeout
 
 Optional cap for one invocation that is still producing output, or waiting on a live child, after [`agent_timeout`](#agent_timeout) expires.
 Unset means no extension: the turn stops at `agent_timeout`, including when it is still working.
+The [Document step](/no-mistakes/reference/pipeline-steps/#document) is the one exception: unset, its turn uses a `1h` cap while `agent_timeout` is shorter than that, because that pass also carries the agent-driven lint duty and its work grows with the change.
 Set, it is the absolute deadline for that still-working turn, not a multiple of the silent budget.
 The 10-minute quiet stop still cancels a turn that goes idle before the cap.
 The value must be at least `agent_timeout`.
 [`review_agent_working_timeout`](#review_agent_working_timeout) and [`test_agent_working_timeout`](#test_agent_working_timeout) are the same cap for Review and Test.
 
-|         |                        |
-| ------- | ---------------------- |
-| Type    | `string` (Go duration) |
-| Default | unset                  |
+|         |                                                        |
+| ------- | ------------------------------------------------------ |
+| Type    | `string` (Go duration)                                 |
+| Default | unset (`1h` for Document while `agent_timeout` < `1h`) |
 
 Accepts any positive Go `time.ParseDuration` string.
 Non-positive values are rejected when loading the global config.

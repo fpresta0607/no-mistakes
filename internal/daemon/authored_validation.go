@@ -37,9 +37,21 @@ import (
 
 var authoredPRCommandOutput = (*exec.Cmd).Output
 
-// authoredAdmissionTimeout bounds one authored admission, branch lock wait
-// included. It is a variable so a test can spend it without waiting minutes.
-var authoredAdmissionTimeout = 2 * time.Minute
+// authoredGateOriginURLs and authoredRegisteredSourceURL read the two URLs that
+// bind an admission's trusted source. They are variables so a test can fail
+// either read.
+var authoredGateOriginURLs = git.GetConfiguredRemoteURLs
+
+var authoredRegisteredSourceURL = func(ctx context.Context, workingPath, upstreamURL string) (string, error) {
+	return git.Run(ctx, workingPath, "ls-remote", "--get-url", upstreamURL)
+}
+
+// authoredStageTimeout bounds each stage of an authored admission, the wait for
+// the branch lock and the run manager included. Each stage has its own budget
+// because on a daemon serving several runs every git call it starts is slower,
+// and one deadline for the whole admission was spent before its last stages
+// ran (#509). It is a variable so a test can spend it without waiting minutes.
+var authoredStageTimeout = 2 * time.Minute
 
 // authoredReplyMargin is how long before its client's own deadline an authored
 // admission gives up, so the refusal that names the stage reaches the client
@@ -57,20 +69,48 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 	if err := request.Validate(); err != nil {
 		return nil, err
 	}
-	timeout := authoredAdmissionTimeout
+	// The caller's deadline bounds the admission as a whole, and
+	// authoredStageTimeout bounds each stage. Each stage is named as it starts,
+	// so an admission that runs out of time reports where the time went instead
+	// of naming whichever call happened to check the deadline next.
+	admissionCtx := ctx
 	if clientDeadline, ok := ipc.RequestDeadline(ctx); ok {
-		timeout = min(timeout, time.Until(clientDeadline)-authoredReplyMargin)
+		var cancelAdmission context.CancelFunc
+		admissionCtx, cancelAdmission = context.WithDeadline(ctx, clientDeadline.Add(-authoredReplyMargin))
+		defer cancelAdmission()
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	// Each stage is named as it starts, so an admission that runs out of its
-	// deadline reports where the time went instead of naming whichever call
-	// happened to check the deadline next.
+	admissionStart := time.Now()
 	var stageNames []string
 	var stageStarts []time.Time
+	cancelStage := context.CancelFunc(func() {})
+	defer func() { cancelStage() }()
+	// enterStage replaces ctx with the new stage's own bounded context, so every
+	// call after it, in this function and in the closure below, runs under the
+	// budget of the stage it belongs to.
 	enterStage := func(name string) {
+		cancelStage()
 		stageNames = append(stageNames, name)
 		stageStarts = append(stageStarts, time.Now())
+		ctx, cancelStage = context.WithTimeout(admissionCtx, authoredStageTimeout)
+	}
+	stageTimes := func() string {
+		now := time.Now()
+		times := make([]string, len(stageNames))
+		for index, name := range stageNames {
+			end := now
+			if index+1 < len(stageStarts) {
+				end = stageStarts[index+1]
+			}
+			times[index] = name + " " + end.Sub(stageStarts[index]).Round(time.Millisecond).String()
+		}
+		return strings.Join(times, ", ")
+	}
+	// stageFailure names a failed call with its stage and how long that stage
+	// had run, so the refusal reports the call itself rather than a conclusion
+	// drawn from its failure (#509).
+	stageFailure := func(call string, err error) error {
+		last := len(stageNames) - 1
+		return fmt.Errorf("could not %s while %s (%s into that stage): %w", call, stageNames[last], time.Since(stageStarts[last]).Round(time.Millisecond), err)
 	}
 	enterStage("waiting for the branch lock and the run manager")
 	var result *ipc.ValidateAuthoredResult
@@ -97,6 +137,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		if err := proveAuthoredCheckout(ctx, params.CallerDir, &request, repo); err != nil {
 			return "", err
 		}
+		enterStage("reading the recovery anchors")
 		gateDir := m.paths.RepoDir(repo.ID)
 		anchors, err := branchsync.TerminalValidationAnchors(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID)
 		if err != nil {
@@ -208,6 +249,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		if err := m.proveAuthoredGateLineage(ctx, snapshot, gateDir, gateHead); err != nil {
 			return "", err
 		}
+		enterStage("importing the authored commit")
 		// Import only the exact object, without changing a branch, tracking ref or FETCH_HEAD.
 		if _, err := git.Run(ctx, gateDir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", request.CallerDir, request.CandidateSHA); err != nil {
 			return "", fmt.Errorf("read exact authored commit from caller: %w", err)
@@ -229,6 +271,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		}
 		// Like an ordinary launch, publish to the registration verified against the
 		// working clone, so the child binds the target a later admission proves.
+		enterStage("refreshing the registered repository URLs")
 		if refreshed, _, refreshErr := gate.RefreshRepoURLs(ctx, m.db, repo); refreshErr != nil {
 			slog.Warn("repository URL refresh skipped; continuing with existing registration", "repo_id", repo.ID, "reason", gate.ReasonForRefreshFailure(refreshErr))
 		} else {
@@ -237,12 +280,18 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		// Init records the gate's origin as the clone resolves it through
 		// url.*.insteadOf, while the registry keeps the clone's literal origin.
 		enterStage("fetching the trusted default branch")
-		sourceURLs, err := git.GetConfiguredRemoteURLs(ctx, gateDir, "origin")
-		if err != nil || len(sourceURLs) != 1 {
+		sourceURLs, err := authoredGateOriginURLs(ctx, gateDir, "origin")
+		if err != nil {
+			return "", stageFailure("read the gate's origin URL", err)
+		}
+		if len(sourceURLs) != 1 {
 			return "", fmt.Errorf("trusted source repository differs from the registered repository")
 		}
-		registeredSource, err := git.Run(ctx, repo.WorkingPath, "ls-remote", "--get-url", repo.UpstreamURL)
-		if err != nil || safeurl.Redact(sourceURLs[0]) != repo.UpstreamURL && safeurl.Redact(sourceURLs[0]) != safeurl.Redact(registeredSource) {
+		registeredSource, err := authoredRegisteredSourceURL(ctx, repo.WorkingPath, repo.UpstreamURL)
+		if err != nil {
+			return "", stageFailure("resolve the registered repository URL", err)
+		}
+		if safeurl.Redact(sourceURLs[0]) != repo.UpstreamURL && safeurl.Redact(sourceURLs[0]) != safeurl.Redact(registeredSource) {
 			return "", fmt.Errorf("trusted source repository differs from the registered repository")
 		}
 		trustedRef := fmt.Sprintf("refs/no-mistakes/authored-trusted/%d-%d", os.Getpid(), time.Now().UnixNano())
@@ -321,10 +370,11 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 				_ = ag.Close()
 			}
 		}()
-		enterStage("confirming the checkout and gate before acceptance")
+		enterStage("confirming the caller's checkout")
 		if err := proveAuthoredCheckout(ctx, params.CallerDir, &request, repo); err != nil {
 			return "", err
 		}
+		enterStage("confirming the gate branch")
 		confirmedGateHead, err := git.Run(ctx, gateDir, "rev-parse", "refs/heads/"+request.Branch+"^{commit}")
 		if err != nil || confirmedGateHead != gateHead {
 			return "", fmt.Errorf("gate branch changed during authored admission")
@@ -332,12 +382,14 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		if err := m.proveAuthoredGateLineage(ctx, snapshot, gateDir, gateHead); err != nil {
 			return "", err
 		}
+		enterStage("confirming the publication")
 		if err := proveAuthoredPublication(ctx, &snapshot.Run, inheritedHead, repo, request.CallerDir, cfg, forge); err != nil {
 			return "", err
 		}
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+		enterStage("confirming the recovery anchors")
 		confirmedAnchors, err := branchsync.TerminalValidationAnchors(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID)
 		if err != nil || !maps.Equal(anchors, confirmedAnchors) {
 			return "", fmt.Errorf("terminal recovery anchors changed before acceptance: %v", err)
@@ -415,12 +467,20 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		isScheduled, result.Started = true, true
 		return child.ID, nil
 	})
-	if deadline, hasDeadline := ctx.Deadline(); err != nil && hasDeadline && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		stage := len(stageStarts) - 1
-		for stage > 0 && stageStarts[stage].After(deadline) {
-			stage--
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		limit, stage, ranOut := fmt.Sprintf("its %s stage budget", authoredStageTimeout), len(stageStarts)-1, time.Now()
+		if deadline, hasDeadline := admissionCtx.Deadline(); hasDeadline && admissionCtx.Err() != nil {
+			// A call that swallowed the caller's deadline lets a later stage
+			// report it, so the stage it passed in is named instead.
+			limit, ranOut = "its caller's deadline", deadline
+			for stage > 0 && stageStarts[stage].After(deadline) {
+				stage--
+			}
 		}
-		return nil, fmt.Errorf("authored admission ran out of its %s deadline while %s (%s into that stage): %w", timeout.Round(time.Millisecond), stageNames[stage], deadline.Sub(stageStarts[stage]).Round(time.Millisecond), err)
+		return nil, fmt.Errorf("authored admission ran out of %s while %s (%s into that stage, %s into the admission; stages: %s): %w", limit, stageNames[stage], ranOut.Sub(stageStarts[stage]).Round(time.Millisecond), ranOut.Sub(admissionStart).Round(time.Millisecond), stageTimes(), err)
+	}
+	if err == nil {
+		slog.Info("authored admission", "predecessor_id", request.PredecessorID, "run_id", result.Receipt.RunID, "started", result.Started, "elapsed", time.Since(admissionStart).Round(time.Millisecond), "stages", stageTimes())
 	}
 	return result, err
 }

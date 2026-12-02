@@ -60,13 +60,17 @@ func TestTestNativeEarlyResultChildCompletion(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			sctx.Ctx = ctx
-			sctx.Config.TestAgentTimeout = 5 * time.Second
+			// An early-exit turn spends the fixed 2s owned-children settle window
+			// probing silently, plus process start and teardown, so on a loaded
+			// runner a tighter silent budget expired first and parked as
+			// test-agent-timeout instead of test-agent-left-work (issue #455).
+			sctx.Config.TestAgentTimeout = 15 * time.Second
 			if mode == "deadline" {
 				// The budget includes real Git preparation and native-process
 				// startup. 300ms can expire before this fixture's ready receipt
 				// under a full race-suite load, testing startup instead of the
 				// intended cancellation of an already-running required child.
-				// The child remains blocked and the independent 10s guard below
+				// The child remains blocked and the independent 25s guard below
 				// still rejects a deadline that never cancels it.
 				sctx.Config.TestAgentTimeout = 3 * time.Second
 				sctx.Config.TestAgentWorkingTimeout = 3 * time.Second
@@ -138,9 +142,9 @@ func TestTestNativeEarlyResultChildCompletion(t *testing.T) {
 			var got response
 			select {
 			case got = <-result:
-			case <-time.After(10 * time.Second):
+			case <-time.After(25 * time.Second):
 				cancel()
-				t.Fatal("native step did not settle within the independent 10s outer guard")
+				t.Fatal("native step did not settle within the independent 25s outer guard")
 			}
 			t.Logf("mode=%s error=%v approval=%v", mode, got.err, got.outcome != nil && got.outcome.NeedsApproval)
 			raw, err := os.ReadFile(recording)

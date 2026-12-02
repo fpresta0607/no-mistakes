@@ -89,13 +89,19 @@ func emitAxiWaitElapsed(cmd *cobra.Command, wait time.Duration, reattach string,
 // run by id: status carries --run, and a reattach command without a --run form
 // is named as one that must run in the clone of that run.
 func emitAxiWaitElapsedForRun(cmd *cobra.Command, wait time.Duration, runID, reattach string, lead ...toon.Field) error {
+	return emitAxiWaitElapsedWhile(cmd, wait, "driving the run", runID, reattach, lead...)
+}
+
+// emitAxiWaitElapsedWhile is emitAxiWaitElapsedForRun naming what the hold was
+// doing, for a wait that ended before there was a run to drive.
+func emitAxiWaitElapsedWhile(cmd *cobra.Command, wait time.Duration, activity, runID, reattach string, lead ...toon.Field) error {
 	reattachLine := fmt.Sprintf("Re-run `%s` to reattach for another %s", reattach, wait)
 	if runID != "" && !strings.Contains(reattach, "--run") {
 		reattachLine = fmt.Sprintf("Re-run `%s` in the clone of run %s to reattach for another %s", reattach, runID, wait)
 	}
 	fields := append([]toon.Field{}, lead...)
 	fields = append(fields,
-		toon.Field{Key: "error", Value: fmt.Sprintf("wait of %s elapsed while driving the run", wait)},
+		toon.Field{Key: "error", Value: fmt.Sprintf("wait of %s elapsed while %s", wait, activity)},
 		toon.Field{Key: "help", Value: []string{
 			"This bounded hold ended; it is not a pipeline failure and does not mean the daemon is dead.",
 			"Run `no-mistakes axi status" + runFlag(runID) + "` to inspect progress",
