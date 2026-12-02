@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,128 @@ func TestTestStep_NoSurfaceListKeepsTheLiveCheckOnEveryChange(t *testing.T) {
 	}
 	if len(ag.calls) != 1 {
 		t.Fatalf("evidence agent calls = %d, want 1", len(ag.calls))
+	}
+}
+
+// The repository's test command says no check reads the changed files, as for
+// a change to documentation alone: the evidence agent is not called, the
+// record says why and claims no live validation, and the baseline still ran
+// (issue #520).
+func TestTestStep_NoReaderLineSkipsTheLiveCheck(t *testing.T) {
+	// Arrange
+	dir, baseSHA, headSHA := noProductChangeRepo(t, map[string]string{"README.md": "# app\n\nSays hello.\n"})
+	ag := &mockAgent{name: "test"}
+	command := "echo " + noReaderLine
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{Test: command})
+	logs := liveCheckLogs(sctx)
+
+	// Act
+	outcome, err := (&TestStep{}).Execute(sctx)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+	if len(ag.calls) != 0 {
+		t.Fatalf("the evidence agent was called %d time(s) after the test command said no check reads the change", len(ag.calls))
+	}
+	if outcome.NeedsApproval {
+		t.Fatalf("outcome = %#v, want the step complete", outcome)
+	}
+	findings := liveCheckFindings(t, outcome)
+	if findings.Verdict != "" || len(findings.Scenarios) != 0 {
+		t.Fatalf("verdict = %q scenarios = %#v, want neither for a live check that did not run", findings.Verdict, findings.Scenarios)
+	}
+	if len(findings.Tested) != 1 || findings.Tested[0] != command {
+		t.Fatalf("tested = %q, want the baseline command, which still runs", findings.Tested)
+	}
+	if !strings.Contains(findings.TestingSummary, "no check reads the changed files") {
+		t.Fatalf("testing summary = %q, want why the live check was skipped", findings.TestingSummary)
+	}
+	if !slices.ContainsFunc(*logs, func(line string) bool {
+		return strings.Contains(line, "live check skipped") && strings.Contains(line, noReaderLine)
+	}) {
+		t.Fatalf("logs = %q, want the skip recorded with the line", *logs)
+	}
+}
+
+// Only the repository's own passing command, printing the line on a line of
+// its own over a change with no product code, skips the live check. Any other
+// change still gets the agent, and a failing command still parks for its
+// repair.
+func TestTestStep_NoReaderLineSkipsNothingElse(t *testing.T) {
+	cases := []struct {
+		name            string
+		command         string
+		local           string
+		isProductChange bool
+		wantAgentCalls  int
+		wantPark        bool
+	}{
+		{name: "a product change whose command prints the line", command: "echo " + noReaderLine, isProductChange: true, wantAgentCalls: 1},
+		{name: "a command that prints no line", command: "echo all tests passed", wantAgentCalls: 1},
+		{name: "the line inside other words", command: "echo note " + noReaderLine, wantAgentCalls: 1},
+		{name: "a machine-local check prints the line", command: "echo all tests passed", local: "echo " + noReaderLine, wantAgentCalls: 1},
+		{name: "a failing command prints the line", command: "echo " + noReaderLine + " && exit 3", wantPark: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange
+			change := map[string]string{"README.md": "# app\n\nSays hello.\n"}
+			if tc.isProductChange {
+				change = map[string]string{"app.go": strings.Replace(noProductGoSource, `"hello"`, `"hi"`, 1)}
+			}
+			dir, baseSHA, headSHA := noProductChangeRepo(t, change)
+			ag := &mockAgent{name: "test", runFn: func(context.Context, agent.RunOpts) (*agent.Result, error) {
+				return &agent.Result{Output: json.RawMessage(liveCheckPassingEvidence)}, nil
+			}}
+			sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{Test: tc.command})
+			if tc.local != "" {
+				sctx.Config.CommandOverrides = map[string]config.CommandOverride{"test": {Additional: []string{tc.local}}}
+			}
+
+			// Act
+			outcome, err := (&TestStep{}).Execute(sctx)
+
+			// Assert
+			if err != nil {
+				t.Fatalf("Execute() error = %v", err)
+			}
+			if len(ag.calls) != tc.wantAgentCalls {
+				t.Fatalf("evidence agent calls = %d, want %d", len(ag.calls), tc.wantAgentCalls)
+			}
+			if outcome.NeedsApproval != tc.wantPark {
+				t.Fatalf("outcome = %#v, want a park = %v", outcome, tc.wantPark)
+			}
+		})
+	}
+}
+
+// A re-check after a repair keeps the last live check's scenarios on the
+// record, and one may still be failing, so the line does not end it without a
+// live check.
+func TestTestStep_NoReaderLineDoesNotSkipARecheckAfterARepair(t *testing.T) {
+	// Arrange
+	dir, baseSHA, headSHA := noProductChangeRepo(t, map[string]string{"README.md": "# app\n\nSays hello.\n"})
+	ag := &mockAgent{name: "test"}
+	ag.runFn = func(context.Context, agent.RunOpts) (*agent.Result, error) {
+		if len(ag.calls) == 1 {
+			return &agent.Result{Output: json.RawMessage(`{"summary":"repair sign in"}`)}, nil
+		}
+		return &agent.Result{Output: json.RawMessage(liveCheckPassingEvidence)}, nil
+	}
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{Test: "echo " + noReaderLine})
+	sctx.Fixing = true
+	sctx.PreviousFindings = `{"findings":[{"id":"test-1","severity":"error","description":"live validation verdict: no-go (1 of 1 scenarios were driven live against the product); failed: user signs in","action":"auto-fix"}],"summary":"","verdict":"no-go","scenarios":[{"name":"user signs in","result":"fail","live":true,"evidence":"500","reason":""}],"tested_head_sha":"` + headSHA + `"}`
+
+	// Act
+	if _, err := (&TestStep{}).Execute(sctx); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	// Assert
+	if len(ag.calls) != 2 {
+		t.Fatalf("agent calls = %d, want the repair and then the evidence turn", len(ag.calls))
 	}
 }
 

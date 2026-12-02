@@ -368,7 +368,29 @@ Previous test findings to address:
 		return nil, err
 	} else if skip {
 		findings := liveSurfaceSkipFindings(sctx, baseline)
-		return testStepOutcome(sctx, findings, baseline, fixSummary, newTestsFromFix), nil
+		return testStepOutcome(sctx, findings, baseline, fixSummary, newTestsFromFix, false), nil
+	}
+	var lastCheck Findings
+	if repaired {
+		lastCheck = lastLiveCheck(sctx)
+	}
+	// Only the whole test command, outside a re-check, speaks for this change.
+	// A focused check ran the named failures alone, and a re-check after a
+	// repair keeps the last live check's scenarios on the record, where one may
+	// still be failing, so only a live check ends it.
+	isWholeCheck := len(lastCheck.Scenarios) == 0 && !baseline.isFocused
+	if isWholeCheck && baselineReportsNoReader(baseline) {
+		// The line comes from the change's own code, so it skips nothing for a
+		// change that holds product code.
+		isNoProductChange, err := changeHasNoProductCode(sctx, baseSHA)
+		if err != nil {
+			return nil, err
+		}
+		if isNoProductChange {
+			findings := noReaderSkipFindings(sctx)
+			return testStepOutcome(sctx, findings, baseline, fixSummary, newTestsFromFix, false), nil
+		}
+		sctx.Log(fmt.Sprintf("the test command printed %q, but this change touches product code, so the live check still runs", noReaderLine))
 	}
 
 	switch {
@@ -488,7 +510,6 @@ Rules:
 		agent.MemoryFilesRule,
 	) + testRepairScopeRules
 	evidencePrompt += liveCheckPromptSections(sctx, evidenceDir)
-	var lastCheck Findings
 	var hasBaselineRerun bool
 	// isOnSameHead is true when the repair changed nothing and the last live check
 	// ran on this head in this executor lifetime: the same source, run
@@ -497,7 +518,6 @@ Rules:
 	// nothing is recorded and the re-check narrows as for a moved head.
 	var isOnSameHead bool
 	if repaired {
-		lastCheck = lastLiveCheck(sctx)
 		isOnSameHead = len(repairedPaths) == 0 && sctx.Run.HeadSHA == startHead &&
 			lastCheck.TestedHeadSHA == startHead && sctx.Shared.LiveCheckHead() == startHead
 		if isOnSameHead {
@@ -541,7 +561,16 @@ Rules:
 		findings.Tested = append(findings.Tested, repairTestedEntries(repairCommands)...)
 		findings.TestingSummary = strings.TrimSpace(sameHeadRecheckSentence(startHead, proof, hasBaselineRerun, recheckDriven) + " " + findings.TestingSummary)
 	}
-	outcome := testStepOutcome(sctx, findings, baseline, fixSummary, newTestsFromFix)
+	// A change with no product code has nothing to drive live, so a live check
+	// that found no surface for it is not a question for anyone, once its test
+	// checks have run whole and passed (issue #539).
+	isNoProductChange := false
+	if findings.Verdict == types.TestVerdictNoSurface && len(baseline.results) > 0 && isWholeCheck {
+		if isNoProductChange, err = changeHasNoProductCode(sctx, baseSHA); err != nil {
+			return nil, err
+		}
+	}
+	outcome := testStepOutcome(sctx, findings, baseline, fixSummary, newTestsFromFix, isNoProductChange)
 	// A repair that changed nothing already ran what it reported on this exact
 	// source. Another automatic repair would replay those commands, including a
 	// one-shot command the operator authorized once, so the step parks for the
@@ -647,7 +676,9 @@ func runTestBaseline(sctx *pipeline.StepContext, testCmd string, focus *testRepa
 
 // testStepOutcome assembles the step's outcome from a live check's findings
 // (or the record of one that did not run) and this execution's baseline.
-func testStepOutcome(sctx *pipeline.StepContext, findings Findings, baseline testBaseline, fixSummary string, newTestsFromFix []string) *pipeline.StepOutcome {
+// isNoProductChange says a no-surface verdict is about a change with no product
+// code, which completes the step instead of asking to go on without a live check.
+func testStepOutcome(sctx *pipeline.StepContext, findings Findings, baseline testBaseline, fixSummary string, newTestsFromFix []string, isNoProductChange bool) *pipeline.StepOutcome {
 	if len(baseline.tested) > 0 {
 		findings.Tested = append(append([]string{}, baseline.tested...), findings.Tested...)
 	}
@@ -662,7 +693,12 @@ func testStepOutcome(sctx *pipeline.StepContext, findings Findings, baseline tes
 		findings.TestingSummary = strings.TrimSpace(focusedCheckSentence(check) + " " + findings.TestingSummary)
 	}
 
-	findings.Items = append(findings.Items, verdictFindings(findings)...)
+	if isNoProductChange {
+		sctx.Log("the live check found no surface, and this change touches only test files, documentation or comments, so the step completes without asking")
+		findings.TestingSummary = strings.TrimSpace("Nothing ran live, and the step did not ask to go on without it: this change touches only test files, documentation or comments, and its test checks passed. " + findings.TestingSummary)
+	} else {
+		findings.Items = append(findings.Items, verdictFindings(findings)...)
+	}
 	findings.Items = append(findings.Items, unselectedTestFindings(sctx, findings.Items)...)
 	return finishTestOutcome(sctx, findings, baseline, fixSummary, newTestsFromFix)
 }
@@ -905,9 +941,10 @@ func repositoryTestInstructionsSection(sctx *pipeline.StepContext) string {
 //   - "no-surface" is a warning finding: the change itself has nothing
 //     no-mistakes can drive live, so it parks and asks whether proceeding
 //     without live validation is acceptable. It is not a silent pass and
-//     not a hard fail. A change that claimed a pass/fail or drove anything
-//     live cannot reach this branch (unmarshalRequiredTestFindings rejects
-//     that masquerade).
+//     not a hard fail. testStepOutcome does not ask for a change with no
+//     product code whose test checks passed (issue #539). A change that
+//     claimed a pass/fail or drove anything live cannot reach this branch
+//     (unmarshalRequiredTestFindings rejects that masquerade).
 //   - "go" adds nothing.
 //
 // Untested scenarios never produce a finding at any verdict. They are listed

@@ -5,7 +5,9 @@ description: How the reviewer asks questions while it works, how answers reach i
 
 The review step used to be a monologue. One agent turn read the diff, returned
 every finding at the end, and any finding it could not decide became an
-`ask-user` finding that parked the run until a human answered it. The human's
+`ask-user` finding, which at `error` severity parks the run until a human
+answers it (see [Review](/no-mistakes/reference/pipeline-steps/#review) for
+which findings park). The human's
 answer then arrived as a gate response - approve, fix, or skip - which is a
 verdict on the whole round, not an answer to the question that was asked.
 
@@ -13,7 +15,8 @@ The review conversation is **opt-in and off by default**. A repository asks for
 it with trusted
 [`review.conversation: true`](/no-mistakes/reference/repo-config/#reviewconversation)
 on its default branch; without that, everything on this page is inert and the
-review step behaves exactly as the paragraph above describes. The setting is
+review step behaves as the paragraph above describes, under the park rules of
+[Review](/no-mistakes/reference/pipeline-steps/#review). The setting is
 read only from the trusted default-branch copy, in both directions: a pushed
 branch cannot make its own review park for a human answer, and it cannot
 decline a conversation the maintainer asked for.
@@ -375,7 +378,11 @@ carries in is not given any. The one exception is inherited rather than earned
 here: when the question was asked by a rereview INSIDE a fix round, that fix
 round's dispatched findings already earned their entries and keep them, so the
 finalize turn is still their verification rereview under the ordinary coverage
-rule. For every finding the answer round merely carries, silence keeps it.
+rule. For every finding the answer round merely carries, silence keeps it, with
+the two exits every round has: a finding a person declined stays settled while
+its code is unchanged, and a carried `warning` or `info` finding becomes a
+follow-up once no finding awaits verification. An `error` never clears on
+silence.
 
 A fix CHANGES the code, so a rereview that names the file and no longer reports
 the defect is evidence the change worked. An answer changes nothing but what the
@@ -388,7 +395,8 @@ So an answer round retracts by NAMING. The carried set rides the prompt, the
 turn walks it item by item with the answers in hand, and each finding either
 appears again in `findings` because it still holds, or appears in
 `withdrawn_findings` with the reason the answers disproved it. Anything the turn
-leaves out of both is KEPT. Silence never retracts a finding.
+leaves out of both is KEPT, apart from the two exits above. Silence never
+retracts a finding.
 
 This is what the protocol's `PENDING ANSWER (<id>)` prefix needs. Such a finding
 is routine in a round that asks a question, and an answer frequently disproves
