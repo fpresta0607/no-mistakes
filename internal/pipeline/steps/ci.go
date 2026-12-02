@@ -18,6 +18,13 @@ import (
 
 const defaultBaseBranchTipResolveWindow = 30 * time.Second
 
+// ciGreenSettleWindow is how long every visible check must stay green before a
+// step that ends at that green (ci_end_at_green or ci.release_after_checks_pass)
+// ends. A workflow the forge has not created yet registers a check late, and
+// a first green read cannot show it. GitHub's default poll interval is also 30
+// seconds, so this is normally one extra read.
+const ciGreenSettleWindow = 30 * time.Second
+
 // publishedHeadResolveWindow bounds each remote read of the published branch
 // head. Overridable so tests can drive the deadline without waiting it out.
 var publishedHeadResolveWindow = 30 * time.Second
@@ -35,6 +42,7 @@ const (
 	ciChecksAwaitingApprovalMsg  = cimonitor.ChecksAwaitingApprovalMsg
 	ciChecksAwaitingManualJobMsg = cimonitor.ChecksAwaitingManualJobMsg
 	ciBehindBaseMsg              = cimonitor.BehindBaseMsg
+	ciChecksSettlingMsg          = cimonitor.ChecksSettlingMsg
 )
 
 // CIStep monitors an open PR until it is merged, closed, explicitly handed off,
@@ -522,6 +530,11 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 	lastEndAtGreenNote := ""
 	consecutiveCheckErrs := 0
 	consecutiveBotCommentErrs := 0
+	// greenSince is when the current unbroken run of green reads, all on
+	// greenHead, began; it is zero whenever the last poll was not green.
+	var greenSince time.Time
+	greenHead := ""
+	endsAtGreen := releaseAfterChecksPass || (sctx.Config != nil && sctx.Config.CIEndAtGreen)
 	timeoutOutcome := func() (*pipeline.StepOutcome, error) {
 		if handoffPending(sctx) {
 			if err := clearCIMonitorReady(sctx); err != nil {
@@ -591,6 +604,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		pollBaseTip := ""
 		botCommentReadFailed := false
 		behindObserved := false
+		greenObserved := false
 
 		if !unlimited && now().Sub(timeoutAnchor) >= timeout {
 			return timeoutOutcome()
@@ -1030,6 +1044,27 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					}
 					sctx.DeferredFindings = ""
 					declaredNoCI := len(checks) == 0
+					if endsAtGreen {
+						// Only a green that holds across the settle window ends
+						// the step: a check registered late would otherwise
+						// fail after the run ended. The default keeps polling
+						// anyway, so it needs no window.
+						greenObserved = true
+						head := observedHead
+						if head == "" {
+							head = sctx.Run.HeadSHA
+						}
+						if greenSince.IsZero() || head != greenHead {
+							greenSince = now()
+							greenHead = head
+						}
+						if now().Sub(greenSince) < ciGreenSettleWindow {
+							if err := logStatus(ciChecksSettlingMsg); err != nil {
+								return nil, err
+							}
+							break
+						}
+					}
 					if ended, err := endAtGreen(sctx, observedHead, declaredNoCI, &lastEndAtGreenNote); err != nil {
 						return nil, err
 					} else if ended {
@@ -1073,6 +1108,9 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		}
 		if !behindObserved {
 			behindBaseTip = ""
+		}
+		if !greenObserved {
+			greenSince = time.Time{}
 		}
 		woken, err := waitForPoll()
 		if err != nil {

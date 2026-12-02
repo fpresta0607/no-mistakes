@@ -1042,6 +1042,7 @@ It is global-only: how many agents and test runs work at once is this machine's 
 
 Ends a run when CI is first green on the head it pushed, instead of watching the pull request until it is merged or closed.
 Unset, the run keeps watching, as it always has.
+The green must still hold on a read at least 30 seconds after the first green read, so a check that registers or fails in that window ends the step with its finding instead of a pass.
 
 ```yaml
 ci_end_at_green: true
