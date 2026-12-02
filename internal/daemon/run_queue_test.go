@@ -543,7 +543,7 @@ func TestMaxConcurrentRuns_QueuedCancellationPublishesTerminalEvent(t *testing.T
 	}
 }
 
-func TestMaxConcurrentRuns_RecoveredParkedRunsShareCap(t *testing.T) {
+func TestMaxConcurrentRuns_RecoveredParkedRunsWaitWithoutASlot(t *testing.T) {
 	p, d := newParkedRunEnv(t)
 	content, err := os.ReadFile(p.ConfigFile())
 	if err != nil {
@@ -611,19 +611,16 @@ func TestMaxConcurrentRuns_RecoveredParkedRunsShareCap(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	if err := m.HandleRespond(ids[1], types.StepDocument, types.ActionApprove, nil); err == nil {
-		t.Fatal("queued recovered run accepted approval while the first held its slot")
-	}
+	// A recovered run waits on its decision without a slot, so both take
+	// their answer, and the second answered one then waits for the slot the
+	// first holds while it works.
 	approve(ids[0])
 	expectQueuedBranch(t, started, "feature/first")
-	if err := m.HandleRespond(ids[1], types.StepDocument, types.ActionApprove, nil); err == nil {
-		t.Fatal("second recovered run resumed before the first executor finished")
-	}
+	approve(ids[1])
 	expectNoQueuedBranch(t, started)
 	if err := m.HandleCancel(ids[0]); err != nil {
 		t.Fatal(err)
 	}
-	approve(ids[1])
 	expectQueuedBranch(t, started, "feature/second")
 	if err := m.HandleCancel(ids[1]); err != nil {
 		t.Fatal(err)
@@ -681,12 +678,18 @@ func TestMaxConcurrentRuns_CancelRecoveredRunPreservesUnpublishedHead(t *testing
 			if err := os.WriteFile(p.ConfigFile(), append(content, []byte("max_concurrent_runs: 1\n")...), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			// A working run holds the only slot, so the recovered run queues:
+			// a parked run would give the slot up.
+			started := make(chan string, 4)
 			m := NewRunManager(d, p, func() []pipeline.Step {
-				return []pipeline.Step{&mockApprovalStep{name: types.StepDocument}, &mockPassStep{name: types.StepLint}}
+				return []pipeline.Step{&notifyBlockStep{name: types.StepDocument, started: started}, &mockPassStep{name: types.StepLint}}
 			})
 			t.Cleanup(m.Shutdown)
 			repo, submitted := setupTestGitRepo(t, p, d, "cancel-recovered")
-			insertParkedQueueTestRun(t, p, d, repo, "feature/held", submitted)
+			if _, err := m.startRun(context.Background(), repo, "feature/held", submitted, submitted, "push", nil, "", "", false, "", nil); err != nil {
+				t.Fatal(err)
+			}
+			waitForStartedBranch(t, started, "feature/held")
 			run := insertParkedQueueTestRun(t, p, d, repo, "feature/queued", submitted)
 			gateDir := p.RepoDir(repo.ID)
 			gitCmd(t, gateDir, "update-ref", "refs/heads/"+run.Branch, submitted)
@@ -705,12 +708,12 @@ func TestMaxConcurrentRuns_CancelRecoveredRunPreservesUnpublishedHead(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(plans) != 2 {
-				t.Fatalf("recoverable plans = %d, want two", len(plans))
+			if len(plans) != 1 {
+				t.Fatalf("recoverable plans = %d, want the parked run", len(plans))
 			}
 			m.resumeRecoveredRuns(plans)
 			if err := m.HandleRespond(run.ID, types.StepDocument, types.ActionApprove, nil); err == nil {
-				t.Fatal("second recovered run executed instead of queuing")
+				t.Fatal("recovered run executed instead of queuing")
 			}
 			// Ensure closing the park must retain positive elapsed time, rather
 			// than only clearing its awaiting-agent marker.

@@ -213,6 +213,23 @@ func ReportsAgentAttempts(a Agent) bool {
 	return ok && r.ReportsAgentAttempts()
 }
 
+// IdleReleaser is the optional adapter capability for an agent that keeps a
+// process between turns, such as a managed server. ReleaseIdle stops that
+// process, and the next turn starts it again, so a run waiting on a decision
+// or on the forge's checks holds no agent process. It is called only while
+// no turn of the agent runs.
+type IdleReleaser interface {
+	ReleaseIdle()
+}
+
+// ReleaseIdle stops any process a (possibly wrapped) agent keeps between
+// turns. An agent that keeps none is left as it is.
+func ReleaseIdle(a Agent) {
+	if releaser, ok := a.(IdleReleaser); ok {
+		releaser.ReleaseIdle()
+	}
+}
+
 // GateInstructionNeutralizer is the optional adapter capability that reports the
 // adapter neutralizes the target repository's project agent-instruction files
 // (AGENTS.md/CLAUDE.md) for this invocation, so they cannot install a governing

@@ -690,7 +690,7 @@ Fix rounds, review-answer/coverage continuations, conflict resolution, custom ga
 
 ### max_concurrent_runs
 
-Opt-in cap on how many pipeline runs execute at once on this machine. When the cap is reached, newly submitted runs wait in the queue in submission order with their run row pending, and start as running runs finish, fail, or are cancelled, instead of all starting at once and competing for host memory and CPU.
+Opt-in cap on how many pipeline runs execute at once on this machine. When the cap is reached, newly submitted runs wait in the queue in submission order with their run row pending, and start as running runs finish, fail, are cancelled, or give their slot up while they wait, instead of all starting at once and competing for host memory and CPU.
 
 |         |                        |
 | ------- | ---------------------- |
@@ -698,7 +698,15 @@ Opt-in cap on how many pipeline runs execute at once on this machine. When the c
 | Range   | `0` or greater         |
 | Default | `0` (unlimited)        |
 
-`0` or unset means unlimited. An admitted run holds its slot until its executor finishes, fails, or is cancelled, including while parked at an approval gate. Recovered parked runs use the same cap and wait for a slot before resuming. Cancelling a queued run removes it from the queue without starting or resuming it.
+`0` or unset means unlimited.
+The cap counts runs that are working.
+A run parked at an approval gate, or whose CI step only waits on the forge's checks with no fix agent running, gives its slot up, so the next queued run can start, and more runs than the cap can then be active at once.
+Whatever the cap, a waiting run holds no agent process: an agent that keeps a server between turns stops it, and the next turn starts a new one.
+Work started beside the review under [`side_by_side`](#side_by_side) keeps the slot until it ends.
+A gate that already has its answer, or that its first re-check settles, keeps the slot.
+When a waiting run works again, whether its gate was answered or settled on its own, its checks need a fix round, or a handback resumed it, it takes the next free slot ahead of every queued run that has not started.
+Recovered parked runs are admitted in queue order and give their slot up again once they are back at their gate.
+Cancelling a queued run removes it from the queue without starting or resuming it.
 
 Fresh queued runs do not survive a daemon restart and must be resubmitted. Recovered parked runs waiting for a slot remain recoverable across a clean shutdown. If the global configuration cannot be read, the daemon keeps the last successfully loaded cap. It is global-only: repository config cannot set it.
 

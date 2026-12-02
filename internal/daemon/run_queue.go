@@ -30,12 +30,99 @@ type queuedRun struct {
 	spawn     func()
 }
 
+// returningRun is a started run that gave up its execution slot and now
+// waits to take one back. granted is closed when it has one.
+type returningRun struct {
+	runID   string
+	granted chan struct{}
+}
+
 // slotFreeLocked reports whether a new execution may start under the given
-// cap. A non-positive cap means unlimited. Callers must hold m.mu: the
-// executors count and the queue change only under it, so check-and-register
-// stays atomic.
+// cap. A non-positive cap means unlimited. A run that gave up its slot while
+// it waits on a decision or on the forge's checks does not count. Callers
+// must hold m.mu: the executors count and the queue change only under it, so
+// check-and-register stays atomic.
 func (m *RunManager) slotFreeLocked(maxConc int) bool {
-	return maxConc <= 0 || len(m.executors) < maxConc
+	return maxConc <= 0 || len(m.executors)-len(m.idleRuns) < maxConc
+}
+
+// YieldExecutionSlot gives up a started run's execution slot while it waits
+// on a decision or on the forge's checks, so the next run can start. A run
+// that waits again also gives up its place in line for a slot. Giving up a
+// slot the run does not hold does nothing.
+func (m *RunManager) YieldExecutionSlot(runID string) {
+	m.mu.Lock()
+	m.leaveReturningLocked(runID)
+	if m.executors[runID] == nil || m.idleRuns[runID] {
+		m.mu.Unlock()
+		return
+	}
+	m.idleRuns[runID] = true
+	m.mu.Unlock()
+	m.pumpQueue()
+}
+
+// ReturnExecutionSlot puts a run that gave up its slot in line for one as
+// soon as its wait ends, ahead of every run that has not started, without
+// waiting for it. A run that holds its slot, or is already in line, keeps
+// what it has.
+func (m *RunManager) ReturnExecutionSlot(runID string) {
+	m.mu.Lock()
+	granted := m.returnLocked(runID)
+	m.mu.Unlock()
+	if granted != nil {
+		m.pumpQueue()
+	}
+}
+
+// ReclaimExecutionSlot takes a run's slot back before it works again. Its
+// place in line is ahead of every run that has not started, so it waits only
+// for a working run to end or give up its slot, and calls waiting once before
+// it does. It returns the context's cause when the run ends first.
+func (m *RunManager) ReclaimExecutionSlot(ctx context.Context, runID string, waiting func()) error {
+	m.mu.Lock()
+	granted := m.returnLocked(runID)
+	m.mu.Unlock()
+	if granted == nil {
+		return nil
+	}
+	m.pumpQueue()
+	select {
+	case <-granted:
+		return nil
+	default:
+	}
+	waiting()
+	select {
+	case <-granted:
+		return nil
+	case <-ctx.Done():
+		m.mu.Lock()
+		m.leaveReturningLocked(runID)
+		m.mu.Unlock()
+		return context.Cause(ctx)
+	}
+}
+
+// returnLocked returns the channel closed when an idle run gets its slot
+// back, putting the run at the back of the returning line when it is not in
+// it yet. It returns nil for a run that holds its slot. Callers must hold m.mu.
+func (m *RunManager) returnLocked(runID string) chan struct{} {
+	if !m.idleRuns[runID] {
+		return nil
+	}
+	if i := slices.IndexFunc(m.returning, func(r returningRun) bool { return r.runID == runID }); i >= 0 {
+		return m.returning[i].granted
+	}
+	granted := make(chan struct{})
+	m.returning = append(m.returning, returningRun{runID: runID, granted: granted})
+	return granted
+}
+
+// leaveReturningLocked takes a run out of the returning line. Callers must
+// hold m.mu.
+func (m *RunManager) leaveReturningLocked(runID string) {
+	m.returning = slices.DeleteFunc(m.returning, func(r returningRun) bool { return r.runID == runID })
 }
 
 // runScheduledLocked reports whether a run holds an execution slot or waits in
@@ -113,6 +200,13 @@ func (m *RunManager) pumpQueue() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	maxConc := m.executionCapLocked()
+	// A run returning to work goes ahead of every run that has not started.
+	for len(m.returning) > 0 && m.slotFreeLocked(maxConc) {
+		next := m.returning[0]
+		m.returning = slices.Delete(m.returning, 0, 1)
+		delete(m.idleRuns, next.runID)
+		close(next.granted)
+	}
 	for !m.shuttingDown.Load() && len(m.runQueue) > 0 && m.slotFreeLocked(maxConc) {
 		i := 0
 		if maxConc <= 0 {

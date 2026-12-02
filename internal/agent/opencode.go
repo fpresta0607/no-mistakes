@@ -499,6 +499,12 @@ func isForcedToolChoiceUnsupportedText(text string) bool {
 	return false
 }
 
+// ReleaseIdle stops the managed server between turns. The next turn starts
+// a new one, as after a refused connection.
+func (a *opencodeAgent) ReleaseIdle() {
+	_ = a.Close()
+}
+
 func (a *opencodeAgent) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
