@@ -150,12 +150,20 @@ func (a *claudeAgent) startOnlyPlugins(ctx context.Context, opts RunOpts) ([]str
 }
 
 // dropsProjectSettings reports whether the turn's effective --setting-sources
-// leave out the project and local settings of the folder it runs in.
+// leave out the project settings of the folder it runs in. A turn that loads
+// only local settings from it still reads from an empty folder, so a plugin
+// enabled there is not listed and stays on.
 func (a *claudeAgent) dropsProjectSettings() bool {
-	if claudeUserSetSettingSources(a.extraArgs) {
-		return claudeEffectiveSettingSourcesNeutral(a.extraArgs)
+	value, isPinned := claudeUserSettingSources(a.extraArgs)
+	if !isPinned {
+		return a.disableProjectSettings
 	}
-	return a.disableProjectSettings
+	for _, source := range strings.Split(value, ",") {
+		if strings.EqualFold(strings.TrimSpace(source), "project") {
+			return false
+		}
+	}
+	return true
 }
 
 // pluginCLI runs `claude plugin <args>` from dir with the turn's environment

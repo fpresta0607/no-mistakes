@@ -281,6 +281,7 @@ func TestClaudeAgent_LeanStartReadsPluginsWhereTheTurnReadsSettings(t *testing.T
 		{name: "project settings load", wantTurnFolder: true},
 		{name: "project settings are off", isProjectSettingsOff: true},
 		{name: "the operator leaves project settings out", extraArgs: []string{"--setting-sources", "user"}},
+		{name: "the operator loads local settings but not project settings", extraArgs: []string{"--setting-sources=user,local"}},
 		{name: "the operator brings project settings back", isProjectSettingsOff: true, extraArgs: []string{"--setting-sources=user,project"}, wantTurnFolder: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

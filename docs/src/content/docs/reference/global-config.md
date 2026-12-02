@@ -331,7 +331,7 @@ The step log names the plugins it turned off.
 Every hook that guards tool use still runs: nothing stops hooks as a whole (`--bare`, `--safe-mode` or `disableAllHooks`), and a plugin with any hook but a start hook stays on.
 A plugin turned off is off whole for the turn, so its start hook does nothing else either, such as writing environment for later shell commands through `CLAUDE_ENV_FILE`.
 
-`claude plugin list` reads the project settings of the folder it runs in, so when the turn leaves those out, through [`disable_project_settings`](/no-mistakes/reference/repo-config/#disable_project_settings) or a `--setting-sources` in `agent_args_override.claude` without `project` and `local`, both reads run from an empty folder.
+`claude plugin list` reads the project settings of the folder it runs in, so when the turn leaves those out, through [`disable_project_settings`](/no-mistakes/reference/repo-config/#disable_project_settings) or a `--setting-sources` in `agent_args_override.claude` without `project`, both reads run from an empty folder.
 They run once per turn, whatever its retries, and take about a second each.
 
 Two kinds of start text stay:
