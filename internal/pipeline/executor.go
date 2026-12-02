@@ -2016,9 +2016,11 @@ rounds:
 		// the step works again, and before the checks that guard that work,
 		// so they see the state the step works on.
 		if e.executionSlot != nil {
+			slotWaitStart := time.Now()
 			err = e.executionSlot.ReclaimExecutionSlot(ctx, run.ID, func() {
 				writeLog("waiting for a max_concurrent_runs slot, ahead of every run not yet started")
 			})
+			phaseStart = phaseStart.Add(time.Since(slotWaitStart))
 		}
 		reviewStartingHeadSHA := run.HeadSHA
 		sctx.ReviewStartingHeadSHA = reviewStartingHeadSHA

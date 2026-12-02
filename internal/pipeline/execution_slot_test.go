@@ -140,3 +140,65 @@ func TestParkedGateKeepsItsSlotWhileWorkBesideTheReviewRuns(t *testing.T) {
 	close(lanes.running)
 	events.waitFor(t, []string{"reclaim", "review", "return", "release", "yield"})
 }
+
+// delayedSlot stands in for a run cap whose slot frees only after another run
+// finishes, and measures how long the run waited for it.
+type delayedSlot struct {
+	delay  time.Duration
+	waited time.Duration
+}
+
+func (s *delayedSlot) YieldExecutionSlot(string)  {}
+func (s *delayedSlot) ReturnExecutionSlot(string) {}
+func (s *delayedSlot) ReclaimExecutionSlot(ctx context.Context, _ string, waiting func()) error {
+	waiting()
+	start := time.Now()
+	defer func() { s.waited = time.Since(start) }()
+	select {
+	case <-time.After(s.delay):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Waiting for a slot is not work, as waiting for a decision is not: a step
+// that waited for its slot and then finished at once records the time it
+// worked, not the time it waited.
+func TestStepDurationLeavesOutTheWaitForASlot(t *testing.T) {
+	database, p, run, repo := setupTest(t)
+	slot := &delayedSlot{delay: 2 * time.Second}
+	executor := NewExecutor(database, p, nil, nil, []Step{&adaptiveCallStep{name: types.StepLint, fn: func(*StepContext) (*StepOutcome, error) {
+		return &StepOutcome{}, nil
+	}}}, nil)
+	executor.SetExecutionSlot(slot)
+
+	if err := executor.Execute(context.Background(), run, repo, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+
+	if slot.waited < slot.delay {
+		t.Fatalf("the run waited %s for its slot, want at least %s", slot.waited, slot.delay)
+	}
+	limitMS := slot.waited.Milliseconds() / 2
+	steps, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != 1 || steps[0].DurationMS == nil {
+		t.Fatalf("steps = %+v, want one step with a recorded duration", steps)
+	}
+	if got := *steps[0].DurationMS; got >= limitMS {
+		t.Fatalf("step duration_ms = %d after a %s wait for the slot, want under %d", got, slot.waited, limitMS)
+	}
+	rounds, err := database.GetRoundsByStep(steps[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rounds) != 1 {
+		t.Fatalf("rounds = %d, want 1", len(rounds))
+	}
+	if got := rounds[0].DurationMS; got >= limitMS {
+		t.Fatalf("round duration_ms = %d after a %s wait for the slot, want under %d", got, slot.waited, limitMS)
+	}
+}
