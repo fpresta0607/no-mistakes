@@ -1062,7 +1062,7 @@ A [`repository_overrides`](#repository_overrides) entry sets it for one reposito
 
 The CI step ends the run at the first poll where all of these hold:
 
-- every registered check has passed, or the repository declares [`no_ci: true`](/no-mistakes/reference/repo-config/#no_ci) and none is registered
+- every registered check has passed, or the repository declares [`no_ci: true`](/no-mistakes/reference/repo-config/#no_ci) and none is registered, on every read of that head since one at least 30 seconds earlier
 - the pull request is open, and its mergeability, where the forge reports it, is known and clear
 - the pull request head the forge read the checks for, where the forge reports it, is the head the run pushed
 - the push target's branch still points at the head the run pushed
