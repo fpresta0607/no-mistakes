@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 	"github.com/kunchenguid/no-mistakes/internal/config"
@@ -45,7 +46,8 @@ const ciFixerClassRules = `- Do not watch or poll CI runs. Never run gh run watc
 const ciFailingCheckFixRules = `- If a failing check is caused by this PR's code (a broken test, build, lint, or similar defect in the change), you MUST produce file changes that fix it and set code_change_needed to true. A real failing test or build must still be fixed.
 		- If a failing check is not caused by the code under review (a stale or superseded check run, an infrastructure or attestation check such as "PR must be raised via no-mistakes" that fails only because a later pipeline push moved the head, or any failure external to the code), you MAY conclude that no code change is warranted. Set code_change_needed to false and report that conclusion in summary instead of editing files. Do not invent work to satisfy a check the code did not cause.
 		- If a test fails only on a specific OS (e.g. Windows CRLF, path separators), fix the test to be cross-platform.
-		- If a test is flaky, make it deterministic.
+		- If a test is flaky because of this change, make it deterministic.
+		- If a failing check failed only on a test that an open issue in this repository already records as failing by chance, and this change does not touch that test or what it exercises, you MAY set code_change_needed to false instead of editing files, and add one known_flakes entry per such failing check with check set to the failing check's name and issue set to that open issue (its URL or #number). Name a check only when its failure is that recorded flake, and only when the issue is open. The pipeline checks each named issue and, if every failing check names an open one, re-runs the failed jobs once.
 		- Make the smallest correct root-cause fix.
 ` + ciFixerClassRules + `
 		- Do not add new subsystems, guards, instructions, or behaviors beyond what the specific failing check requires.
@@ -83,6 +85,7 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		return nil, nil
 	}
 	var failingFindings Findings
+	var selectedChecks []scm.Check
 	for _, finding := range targets.Findings.Items {
 		if finding.Category == types.FindingCategoryCICheck {
 			failingFindings.Items = append(failingFindings.Items, finding)
@@ -97,6 +100,7 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 		snapshotPR := *pr
 		snapshotPR.HeadSHA = expectedHeadSHA
 		checks, _, moved, err := getCIChecks(sctx.Ctx, host, &snapshotPR)
+		selectedChecks = checks
 		switch {
 		case moved && !pluginContractBroken(err):
 			sctx.Log("selected CI checks are stale; waiting for current checks before repair")
@@ -217,6 +221,18 @@ func (s *CIStep) repairFromFindings(sctx *pipeline.StepContext, host scm.Host, p
 	}
 	if repair.NoCodeChangeNeeded {
 		sctx.Log(fmt.Sprintf("CI fixer concluded no code change is needed: %s", repair.Summary))
+		rerun, outcome := s.rerunKnownFlakes(sctx, host, pr, targets, selectedChecks, repair.KnownFlakes, fixCompletedAt)
+		if outcome != nil {
+			return ciTerminalRepairOutcome(outcome, targets.Findings, sctx.DeferredFindings), nil
+		}
+		if rerun {
+			if sctx.MarkRunning != nil {
+				if err := sctx.MarkRunning(); err != nil {
+					return nil, err
+				}
+			}
+			return nil, nil
+		}
 		return ciRepairParkOutcome(targets.Findings, sctx.DeferredFindings, repair.Summary), nil
 	}
 	sctx.Log("CI fix produced no changes, resuming monitoring...")
@@ -423,6 +439,7 @@ CI logs:
 	}
 	if !rebase && conclusion.CodeChangeNeeded != nil && !*conclusion.CodeChangeNeeded {
 		repair.NoCodeChangeNeeded = true
+		repair.KnownFlakes = conclusion.KnownFlakes
 		repair.Summary = conclusion.Summary
 	}
 	return repair, nil
@@ -550,16 +567,69 @@ func boundedCILogError(err error, maxBytes int) string {
 type ciFixConclusion struct {
 	Summary          string `json:"summary"`
 	CodeChangeNeeded *bool  `json:"code_change_needed"`
+	// KnownFlakes is the fixer's claim that a failing check failed only on a
+	// test an open issue already records as failing by chance. It is a claim,
+	// not a fact: the CI step checks the named issue against the forge before
+	// it acts on it.
+	KnownFlakes []ciKnownFlake `json:"known_flakes"`
 }
+
+// ciKnownFlake names the open flaky-test issue behind one failing check.
+type ciKnownFlake struct {
+	Check string `json:"check"`
+	Issue string `json:"issue"`
+}
+
+// Bounds on the fixer's known_flakes claims. The check name and issue
+// reference reach the run log, the step's fix summary and an ask-user finding,
+// so an entry past them is dropped rather than truncated: a truncated issue
+// reference could name a different issue.
+const (
+	maxKnownFlakes         = 32
+	maxKnownFlakeCheckRune = 256
+	maxKnownFlakeIssueRune = 200
+)
 
 var ciFixConclusionSchema = json.RawMessage(fmt.Sprintf(`{
 	"type": "object",
 	"properties": {
 		"summary": {"type": "string", "maxLength": %d},
-		"code_change_needed": {"type": "boolean"}
+		"code_change_needed": {"type": "boolean"},
+		"known_flakes": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {
+					"check": {"type": "string"},
+					"issue": {"type": "string"}
+				},
+				"required": ["check", "issue"]
+			}
+		}
 	},
 	"required": ["summary", "code_change_needed"]
 }`, config.MaxFixMessageSummaryBytes))
+
+// cleanKnownFlakes keeps the entries that name both a check and an issue
+// within the bounds above, at most maxKnownFlakes of them.
+func cleanKnownFlakes(claims []ciKnownFlake) []ciKnownFlake {
+	var kept []ciKnownFlake
+	for _, claim := range claims {
+		claim.Check = strings.TrimSpace(claim.Check)
+		claim.Issue = strings.TrimSpace(claim.Issue)
+		if claim.Check == "" || claim.Issue == "" ||
+			utf8.RuneCountInString(claim.Check) > maxKnownFlakeCheckRune ||
+			utf8.RuneCountInString(claim.Issue) > maxKnownFlakeIssueRune ||
+			strings.IndexFunc(claim.Check+claim.Issue, unicode.IsControl) >= 0 {
+			continue
+		}
+		kept = append(kept, claim)
+		if len(kept) == maxKnownFlakes {
+			break
+		}
+	}
+	return kept
+}
 
 func extractCIFixConclusion(result *agent.Result) (ciFixConclusion, error) {
 	summary, err := extractCommitSummary(result)
@@ -577,6 +647,7 @@ func extractCIFixConclusion(result *agent.Result) (ciFixConclusion, error) {
 		return ciFixConclusion{}, fmt.Errorf("no-change CI repair conclusion omitted its summary")
 	}
 	conclusion.Summary = summary
+	conclusion.KnownFlakes = cleanKnownFlakes(conclusion.KnownFlakes)
 	return conclusion, nil
 }
 
@@ -708,7 +779,10 @@ type ciRepairResult struct {
 	ReviewCarried      bool
 	ConflictBaseSHA    string
 	NoCodeChangeNeeded bool
-	Summary            string
+	// KnownFlakes is the open flaky-test issue the fixer named for each failing
+	// check, set only alongside NoCodeChangeNeeded.
+	KnownFlakes []ciKnownFlake
+	Summary     string
 }
 
 // restartFrom is the step a revalidating repair restarts validation at.

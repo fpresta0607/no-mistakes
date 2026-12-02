@@ -889,6 +889,15 @@ A single genuine job failure, or a merge conflict, suppresses the rerun for that
 The budget is per check per run and is spent when the rerun is requested, so a provider that refuses the request cannot be retried in a loop.
 Check names are not unique on a pull request, so same-named checks share one budget.
 
+The same per-check budget also funds one rerun of a check the CI fixer attributes to an open flaky-test issue.
+When the fixer commits nothing and names an open issue of this repository that already records each failing check's test as failing by chance, no-mistakes asks the forge whether every named issue is open.
+Only if all are open, and every selected finding is a failing check the fixer named an issue for, does it re-run the failed jobs once and watch the new attempt.
+It never re-runs a check twice for a known flake at one head, never re-runs once the published branch head has moved, and asks as it did before when any of that does not hold.
+If the rerun fails too, the check becomes an `ask-user` finding that names the flaky-test issue and starts no further fix round.
+The round's fix summary names each re-run check and its issue.
+With the default budget of `0`, nothing is re-run and the fixer's conclusion pauses the step for approval as before.
+Reading issue state is implemented for GitHub only; on other providers the conclusion pauses as before.
+
 A rerun request returns as soon as the provider accepts it, while the new attempt replaces the provider-attributed check in the status rollup a moment later.
 A poll that still reads the exact completion the rerun was requested for has observed nothing new, so the monitor waits for a bounded couple of polls rather than escalating a check it never actually re-ran.
 A provider that accepts a rerun and never publishes it cannot stall the run past that.

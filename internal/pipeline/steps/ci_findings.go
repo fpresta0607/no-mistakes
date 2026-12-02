@@ -57,6 +57,10 @@ type ciIssues struct {
 	behindBase bool
 	// reruns reports how many transient reruns this run spent on a check.
 	reruns func(string) int
+	// knownFlakeReruns reports the open flaky-test issue a check was already
+	// re-run for at the current head. Such a check failing again is a question
+	// for a human, not another fix round.
+	knownFlakeReruns func(string) (string, bool)
 	// botComments are the unresolved review-thread comments left by
 	// registered review bots, fetched only when such a bot's check is red,
 	// or, under ci.review_bot_comments: always, when it completed green or
@@ -117,6 +121,17 @@ func ciObservationFindings(issues ciIssues) Findings {
 			continue
 		}
 		codeChecks++
+		if issue, rerun := issues.knownFlakeRerun(check.Name); rerun {
+			items = append(items, Finding{
+				Severity:    types.FindingSeverityWarning,
+				Action:      types.ActionAskUser,
+				Category:    types.FindingCategoryCICheck,
+				Check:       check.Name,
+				CheckID:     check.ProviderID,
+				Description: ciKnownFlakeRerunFailedDescription(check, issue),
+			})
+			continue
+		}
 		items = append(items, Finding{
 			Severity:    types.FindingSeverityError,
 			Action:      types.ActionAutoFix,
@@ -217,6 +232,25 @@ func selectedFailingChecks(checks []scm.Check, names []string) []scm.Check {
 		}
 	}
 	return selected
+}
+
+func (issues ciIssues) knownFlakeRerun(name string) (string, bool) {
+	if issues.knownFlakeReruns == nil {
+		return "", false
+	}
+	return issues.knownFlakeReruns(name)
+}
+
+// ciKnownFlakeRerunFailedDescription keeps the same prefix as an ordinary
+// failing check and names the flaky-test issue the check was re-run for, so a
+// human reading the gate sees that the rerun the fixer's claim earned did not
+// clear it.
+func ciKnownFlakeRerunFailedDescription(check scm.Check, issue string) string {
+	description := fmt.Sprintf("CI check failing: %s - re-run once for open flaky-test issue %s and it failed again", check.Name, issue)
+	if link := strings.TrimSpace(check.Link); link != "" {
+		description += " - " + link
+	}
+	return description + ", so it needs a decision rather than another automatic fix"
 }
 
 // ciCheckDescription keeps the "CI check failing: <name>" prefix every earlier
