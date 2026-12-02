@@ -142,7 +142,8 @@ func planStaleBranchReconciliation(ctx context.Context, gateDir, workDir, branch
 			return plan, fmt.Errorf("compare private mirror content for %s: %w", branchRef, err)
 		}
 		// Recovery anchors are the tool's own sanctioned preservation record:
-		// terminalization pins unpublished heads under recover/, and rewritten
+		// terminalization pins unpublished heads under recover/ and the
+		// submitted heads they rewrote under recover-submitted/, and rewritten
 		// remote recovery pins superseded pushes under recover-rewritten/ in
 		// the worktree or gate. PreserveRecoveryAnchor never replaces evidence
 		// (a conflicting anchor fails closed). A commit that
@@ -321,21 +322,26 @@ const recoveryAnchorPrefix = "refs/no-mistakes/recover/"
 // preserve each superseded push without replacing earlier custody evidence.
 const rewrittenRecoveryAnchorPrefix = "refs/no-mistakes/recover-rewritten/"
 
+// Terminalization pins a run's submitted head here (custody.RecoverySubmittedRef)
+// when its anchored pipeline head rewrote it, so the pre-rebase head the
+// private mirror still holds is preserved like the pipeline head (issue #475).
+const submittedRecoveryAnchorPrefix = "refs/no-mistakes/recover-submitted/"
+
 type recoveryAnchor struct {
 	ref  string
 	head string
 }
 
 // listRecoveryAnchors returns the direct commit targets under
-// refs/no-mistakes/recover/ and recover-rewritten/ by default. for-each-ref
-// reports a direct commit ref as
-// exactly three fields and a symbolic ref with a fourth %(symref) field, so a
+// refs/no-mistakes/recover/, recover-submitted/ and recover-rewritten/ by
+// default. for-each-ref reports a direct commit ref as exactly three fields
+// and a symbolic ref with a fourth %(symref) field, so a
 // symbolic, zero, or non-commit target is skipped rather than dereferenced:
 // it contributes no preservation evidence, and skipping is the conservative
 // direction (nothing gets credited).
 func listRecoveryAnchors(ctx context.Context, repoDir string, prefixes ...string) ([]recoveryAnchor, error) {
 	if len(prefixes) == 0 {
-		prefixes = []string{recoveryAnchorPrefix, rewrittenRecoveryAnchorPrefix}
+		prefixes = []string{recoveryAnchorPrefix, submittedRecoveryAnchorPrefix, rewrittenRecoveryAnchorPrefix}
 	}
 	args := append([]string{"for-each-ref", "--format=%(refname) %(objectname) %(objecttype) %(symref)"}, prefixes...)
 	out, err := git.Run(ctx, repoDir, args...)
@@ -368,7 +374,7 @@ func reconcileSatisfiers(runOwnedHeads []string) []string {
 	if hasRunOwnedHead(runOwnedHeads) {
 		satisfiers = append(satisfiers, "the private head being exactly the publishing run's Run.SubmittedHeadSHA or Run.LastPushedSHA (Decision 41-A)")
 	}
-	return append(satisfiers, "a refs/no-mistakes/recover/<run> or refs/no-mistakes/recover-rewritten/<run>/<generation> recovery anchor reaching the commit")
+	return append(satisfiers, "a refs/no-mistakes/recover/<run>, refs/no-mistakes/recover-submitted/<run> or refs/no-mistakes/recover-rewritten/<run>/<generation> recovery anchor reaching the commit")
 }
 
 func joinSatisfiers(satisfiers []string) string {

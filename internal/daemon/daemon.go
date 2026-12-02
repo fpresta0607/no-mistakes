@@ -764,23 +764,27 @@ func anchorRunHead(d *db.DB, workDir string, run *db.Run) (string, bool) {
 		slog.Warn("managed worktree head is not a verified descendant before terminalization", "run", run.ID, "recorded", recorded, "observed", head)
 		return "", false
 	}
-	published := ""
+	published, submitted := "", ""
 	if run.LastPushedSHA != nil {
 		published = *run.LastPushedSHA
 	} else {
-		submitted, err := d.CustodySubmittedHead(run)
+		custodySubmitted, err := d.CustodySubmittedHead(run)
 		if err != nil {
 			slog.Warn("failed to read custody before anchoring managed worktree head", "run", run.ID, "error", err)
 			return "", false
 		}
-		if submitted != nil {
-			published = *submitted
+		if custodySubmitted != nil {
+			published, submitted = *custodySubmitted, *custodySubmitted
 		}
 	}
 	if head != published {
 		if err := custody.PreserveRecoveryHead(ctx, workDir, run.ID, head); err != nil {
 			slog.Warn("failed to anchor managed worktree head before terminalization", "run", run.ID, "head", head, "error", err)
 			return "", false
+		}
+		// See Executor.preserveUnpublishedTerminalHead (issue #475).
+		if err := custody.PreserveRewrittenSubmittedHead(ctx, workDir, run.ID, submitted, head); err != nil {
+			slog.Warn("failed to anchor rewritten submitted head before terminalization", "run", run.ID, "submitted", submitted, "error", err)
 		}
 	}
 	return head, true

@@ -3449,18 +3449,18 @@ func (e *Executor) preserveUnpublishedTerminalHead(ctx context.Context, run *db.
 	if run == nil || head == "" {
 		return false
 	}
-	published := ""
+	published, submitted := "", ""
 	if run.LastPushedSHA != nil {
 		published = *run.LastPushedSHA
 	}
 	if published == "" {
-		submitted, err := e.db.CustodySubmittedHead(run)
+		custodySubmitted, err := e.db.CustodySubmittedHead(run)
 		if err != nil {
 			slog.Warn("failed to read custody before anchoring terminal head", "run", run.ID, "error", err)
 			return false
 		}
-		if submitted != nil {
-			published = *submitted
+		if custodySubmitted != nil {
+			published, submitted = *custodySubmitted, *custodySubmitted
 		}
 	}
 	if head == published {
@@ -3469,6 +3469,12 @@ func (e *Executor) preserveUnpublishedTerminalHead(ctx context.Context, run *db.
 	if err := custody.PreserveRecoveryHead(ctx, e.workDir, run.ID, head); err != nil {
 		slog.Warn("failed to anchor unpublished terminal head", "run", run.ID, "head", head, "error", err)
 		return false
+	}
+	// The private mirror still holds the submitted head a Rebase rewrote; the
+	// head is preserved either way, so a missing submitted anchor only leaves
+	// a later publication refused as before (issue #475).
+	if err := custody.PreserveRewrittenSubmittedHead(ctx, e.workDir, run.ID, submitted, head); err != nil {
+		slog.Warn("failed to anchor rewritten submitted head", "run", run.ID, "submitted", submitted, "error", err)
 	}
 	return true
 }
