@@ -842,9 +842,13 @@ func (s *ReviewStep) completeCoverageGaps(sctx *pipeline.StepContext, basePrompt
 		repair.split(sctx.Log, &completion)
 		findings.ClosedFindings = append(findings.ClosedFindings, completion.ClosedFindings...)
 	}
-	recordBelowErrorAsFollowUps(sctx.Log, &completion, pipeline.HasUnclosedFindingAwaitingVerification(sctx, findings.ClosedFindings))
 	findings.FollowUps = append(findings.FollowUps, completion.FollowUps...)
 	findings.Items = append(findings.Items, completion.Items...)
+	// Both turns' findings are classified against the merged closed list: the
+	// first turn's were classified before this turn could name the last finding
+	// awaiting verification closed. The round reached this turn with nothing
+	// blocking, so no question row is among them.
+	recordBelowErrorAsFollowUps(sctx.Log, &findings, pipeline.HasUnclosedFindingAwaitingVerification(sctx, findings.ClosedFindings))
 	findings.ReviewedPaths = mergeReviewedPaths(findings.ReviewedPaths, completion.ReviewedPaths)
 	mergeReviewRisk(&findings, completion)
 	// The completion turn's prompt is the full review prompt, protocol section
