@@ -265,6 +265,37 @@ func TestCIStep_EndAtGreenRestartsTheSettleWindowAfterANonGreenRead(t *testing.T
 	}
 }
 
+// After five minutes the poll interval is 60 seconds, longer than the settle
+// window. A green first read with less than one interval but more than one
+// window left before ci_timeout must be confirmed one window later, not park at
+// the timeout gate on a PR that stayed green.
+func TestCIStep_EndAtGreenConfirmsAGreenFirstSeenNearTheTimeout(t *testing.T) {
+	t.Parallel()
+	const pending = `[{"name":"build","state":"PENDING","bucket":"pending"}]`
+	const green = `[{"name":"build","state":"SUCCESS","bucket":"pass"}]`
+	checks := make([]string, 0, 12)
+	for range 10 {
+		checks = append(checks, pending)
+	}
+	checks = append(checks, green, green)
+	r := newEndAtGreenRun(t, checks, true)
+	r.sctx.Config.CITimeout = 5*time.Minute + 50*time.Second
+
+	outcome, err := r.execute(20)
+	if err != nil {
+		t.Fatalf("Execute() error = %v, want the step completed at green", err)
+	}
+	if outcome == nil || outcome.NeedsApproval || outcome.Findings != "" {
+		t.Fatalf("outcome = %#v, want a plain completed step, not the timeout gate", outcome)
+	}
+	if !r.logged(endAtGreenLog) {
+		t.Fatalf("logs = %q, want the run ended at the confirmed green", r.logs)
+	}
+	if r.polls != 11 {
+		t.Fatalf("polls = %d, want ten waits for the pending checks and one settle-window wait", r.polls)
+	}
+}
+
 // The settle window is for the decisions that end the step. By default the
 // monitor already keeps reading after a green, so it reports the green on the
 // first read, exactly as before.

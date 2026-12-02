@@ -576,6 +576,11 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		if interval == 0 {
 			interval = pollInterval(now().Sub(started))
 		}
+		if !greenSince.IsZero() {
+			if settleLeft := ciGreenSettleWindow - now().Sub(greenSince); settleLeft > 0 && settleLeft < interval {
+				interval = settleLeft
+			}
+		}
 		if !unlimited {
 			remaining := timeout - now().Sub(timeoutAnchor)
 			if remaining < interval {
