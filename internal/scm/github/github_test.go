@@ -311,6 +311,73 @@ func TestGetChecksDoesNotDuplicateWorkflowRunsRepresentedByRollup(t *testing.T) 
 	}
 }
 
+// A run whose visible jobs are all green can still be unfinished: GitHub
+// creates a dynamic matrix job (or a job behind needs:) only after an earlier
+// job finishes, so the jobs not yet registered are invisible in the rollup. The
+// run's own status is the only signal they are still coming, so an unfinished
+// run must stay a pending check even though one of its jobs represents it.
+func TestGetChecksKeepsAnUnfinishedWorkflowRunPendingWhileItsVisibleJobsAreGreen(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		run          string
+		wantChecks   int
+		wantRunCheck bool
+	}{
+		{
+			name:         "in progress run stays pending",
+			run:          `{"id":102,"workflow_id":1001,"name":"ci","status":"in_progress","conclusion":null,"run_started_at":"2026-08-26T08:39:44Z"}`,
+			wantChecks:   2,
+			wantRunCheck: true,
+		},
+		{
+			name:         "queued run stays pending",
+			run:          `{"id":102,"workflow_id":1001,"name":"ci","status":"queued","conclusion":null,"run_started_at":"2026-08-26T08:39:44Z"}`,
+			wantChecks:   2,
+			wantRunCheck: true,
+		},
+		{
+			name:       "completed run leaves the jobs as the verdict",
+			run:        `{"id":102,"workflow_id":1001,"name":"ci","status":"completed","conclusion":"success","run_started_at":"2026-08-26T08:39:44Z"}`,
+			wantChecks: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			host := New(githubTestCmdFactory(map[string]githubTestResponse{
+				"gh pr view 123 --repo test/repo --json headRefOid --jq .headRefOid": {stdout: "deadbeef\n"},
+				githubCommitChecksCommand("", "test/repo", "deadbeef"): {
+					stdout: githubCommitChecksResponse(`[
+						{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-08-26T08:39:44Z","completedAt":"2026-08-26T08:39:50Z","detailsUrl":"https://github.com/test/repo/actions/runs/102/job/202"}
+					]`),
+				},
+				"gh api --method GET repos/test/repo/actions/runs -f head_sha=deadbeef -f per_page=100 --paginate --slurp": {
+					stdout: `[{"total_count":1,"workflow_runs":[` + tt.run + `]}]` + "\n",
+				},
+			}), nil, "", "test/repo")
+
+			checks, err := host.GetChecks(context.Background(), &scm.PR{Number: "123", HeadSHA: "deadbeef"})
+			if err != nil {
+				t.Fatalf("GetChecks() error = %v", err)
+			}
+			if len(checks) != tt.wantChecks {
+				t.Fatalf("GetChecks() returned %d checks, want %d: %+v", len(checks), tt.wantChecks, checks)
+			}
+			if got := checks[0]; got.Name != "build" || got.Bucket != scm.CheckBucketPass || got.WorkflowID != 1001 {
+				t.Fatalf("checks[0] = %+v, want the green build job enriched with its workflow ID", got)
+			}
+			if tt.wantRunCheck {
+				if got := checks[1]; got.Name != "ci" || got.Bucket != scm.CheckBucketPending {
+					t.Fatalf("checks[1] = %+v, want the unfinished run kept as a pending check", got)
+				}
+			}
+		})
+	}
+}
+
 // The raw commit statusCheckRollup keeps every check run a commit ever had,
 // including a same-named run a later run has already superseded (e.g. a CI
 // monitor auto-fix push re-triggering the same gate check). Without a
