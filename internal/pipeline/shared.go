@@ -55,6 +55,9 @@ type SideLanes interface {
 	// on a native agent safety refusal, so no lane starts an agent while the
 	// operator decides.
 	Stop(sctx *StepContext)
+	// Running returns a channel that is closed when a lane still running
+	// ends, or nil when no lane runs.
+	Running() <-chan struct{}
 }
 
 // SideLanes returns what SetSideLanes stored, or nil.

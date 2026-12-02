@@ -161,6 +161,7 @@ type Executor struct {
 	ciObservationTransition func(runID string, withdrawal, completes bool, reason string, persist func() error) error
 	ciMonitorLifecycle      func(runID string, active bool)
 	ciWake                  func(runID string) <-chan struct{}
+	executionSlot           ExecutionSlot
 	handoffPending          func(runID string) bool
 	gateClaimGuard          func() (release func(), ok bool)
 }
@@ -196,6 +197,53 @@ func (e *Executor) SetCIWake(fn func(runID string) <-chan struct{}) {
 		return
 	}
 	e.ciWake = fn
+}
+
+// ExecutionSlot counts a run against max_concurrent_runs only while it works.
+// YieldExecutionSlot gives the run's slot up while it waits on a decision or
+// on the forge's checks. ReturnExecutionSlot puts the run in line for a slot
+// again, ahead of every run that has not started, as soon as that wait ends,
+// and ReclaimExecutionSlot waits for the slot before the run works again.
+// Reclaim calls waiting once when it has to wait, and returns the context's
+// cause when the run ends first.
+type ExecutionSlot interface {
+	YieldExecutionSlot(runID string)
+	ReturnExecutionSlot(runID string)
+	ReclaimExecutionSlot(ctx context.Context, runID string, waiting func()) error
+}
+
+// SetExecutionSlot hands the executor the daemon's run cap. A standalone
+// executor has none and never waits for a slot.
+func (e *Executor) SetExecutionSlot(slot ExecutionSlot) {
+	e.executionSlot = slot
+}
+
+// yieldExecutionSlot gives up the run's execution slot while it only waits,
+// and stops any process its agent keeps between turns, so a waiting run
+// holds neither. Work the run started beside the review still runs on the
+// agent, so while it does the run keeps both: the channel it returns then is
+// closed when that work ends, and the caller yields again. It returns nil
+// once the run has yielded.
+func (e *Executor) yieldExecutionSlot(sctx *StepContext) <-chan struct{} {
+	if lanes := sctx.Shared.SideLanes(); lanes != nil {
+		if running := lanes.Running(); running != nil {
+			return running
+		}
+	}
+	agent.ReleaseIdle(e.agent)
+	if e.executionSlot != nil {
+		e.executionSlot.YieldExecutionSlot(sctx.Run.ID)
+	}
+	return nil
+}
+
+// returnExecutionSlot puts a run that gave up its slot in line for one again
+// as soon as its wait ends, so nothing it records before its next step lets
+// a run that has not started take the slot first.
+func (e *Executor) returnExecutionSlot(runID string) {
+	if e.executionSlot != nil {
+		e.executionSlot.ReturnExecutionSlot(runID)
+	}
 }
 
 func (e *Executor) SetHandoffPending(fn func(runID string) bool) {
@@ -1866,6 +1914,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		MarkRunning:        markRunning,
 		OnPRMerged:         e.onPRMerged,
 	}
+	sctx.YieldExecutionSlot = func() { e.yieldExecutionSlot(sctx) }
 	if stepName == types.StepReview && e.config != nil && e.config.SideBySide && e.stepRecords != nil {
 		sctx.SideLaneContext = func(name types.StepName) (*StepContext, bool) {
 			return e.sideLaneContext(ctx, run, repo, name)
@@ -1961,31 +2010,46 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 	// Execute with possible fix loop
 rounds:
 	for {
-		if _, err := validationOnlyAuthority(e.db, run.ID); err != nil {
-			return false, "", err
-		}
-		if e.validationOnly && sctx.Fixing {
-			return false, "", fmt.Errorf("validation-only authored admission cannot dispatch a fixer")
+		var outcome *StepOutcome
+		var err error
+		// A run that gave up its slot while it waited takes one back before
+		// the step works again, and before the checks that guard that work,
+		// so they see the state the step works on.
+		if e.executionSlot != nil {
+			slotWaitStart := time.Now()
+			err = e.executionSlot.ReclaimExecutionSlot(ctx, run.ID, func() {
+				writeLog("waiting for a max_concurrent_runs slot, ahead of every run not yet started")
+			})
+			phaseStart = phaseStart.Add(time.Since(slotWaitStart))
 		}
 		reviewStartingHeadSHA := run.HeadSHA
 		sctx.ReviewStartingHeadSHA = reviewStartingHeadSHA
 		sctx.PendingVerificationIDs = pendingVerificationIDs
-		if err := sctx.AssertValidationSource(); err != nil {
-			return false, "", err
+		if err == nil {
+			if _, err := validationOnlyAuthority(e.db, run.ID); err != nil {
+				return false, "", err
+			}
+			if e.validationOnly && sctx.Fixing {
+				return false, "", fmt.Errorf("validation-only authored admission cannot dispatch a fixer")
+			}
+			if err := sctx.AssertValidationSource(); err != nil {
+				return false, "", err
+			}
+			if stepName == types.StepCI && e.ciMonitorLifecycle != nil {
+				e.ciMonitorLifecycle(run.ID, true)
+			}
+			if stepName == types.StepPush {
+				outcome, err = e.executeWithPublicationSelection(step, sctx)
+			} else {
+				outcome, err = e.executeWithCrashRetry(step, sctx, &crashRetriesRemaining)
+			}
+			if stepName == types.StepCI && e.ciMonitorLifecycle != nil {
+				e.ciMonitorLifecycle(run.ID, false)
+			}
 		}
-		if stepName == types.StepCI && e.ciMonitorLifecycle != nil {
-			e.ciMonitorLifecycle(run.ID, true)
-		}
-		var outcome *StepOutcome
-		var err error
-		if stepName == types.StepPush {
-			outcome, err = e.executeWithPublicationSelection(step, sctx)
-		} else {
-			outcome, err = e.executeWithCrashRetry(step, sctx, &crashRetriesRemaining)
-		}
-		if stepName == types.StepCI && e.ciMonitorLifecycle != nil {
-			e.ciMonitorLifecycle(run.ID, false)
-		}
+		// A step that gave up its slot while it ran, as the CI monitor does
+		// while it waits on checks, is in line for one again as it returns.
+		e.returnExecutionSlot(run.ID)
 		if sourceErr := sctx.AssertValidationSource(); sourceErr != nil {
 			err = errors.Join(err, sourceErr)
 		}
@@ -2917,13 +2981,27 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 		case <-e.approvalCh:
 		default:
 		}
+		// Once the gate releases, a run that gave up its slot here is in line
+		// for one again before anything the release records.
+		e.returnExecutionSlot(sctx.Run.ID)
 	}()
 
+	// A parked run waits without working, so it gives up its execution slot
+	// once it really waits: a response already in hand, or an immediate first
+	// re-check that settles the gate, keeps the slot.
+	select {
+	case response := <-e.approvalCh:
+		return response, false, nil
+	default:
+	}
 	_, reconciles := step.(ApprovalGateReconciler)
 	_, resumes := step.(ApprovalGateResumer)
 	if !reconciles && !resumes {
+		laneRunning := e.yieldExecutionSlot(sctx)
 		for {
 			select {
+			case <-laneRunning:
+				laneRunning = e.yieldExecutionSlot(sctx)
 			case request := <-e.stepHandbackCh:
 				if e.serveStepHandback(ctx, step, sctx, request) {
 					return approvalResponse{action: actionStepHandback}, false, nil
@@ -2942,8 +3020,17 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
+	var laneRunning <-chan struct{}
+	hasChecked := !immediate
+	hasYielded := false
 	for {
+		if hasChecked && !hasYielded {
+			laneRunning = e.yieldExecutionSlot(sctx)
+			hasYielded = true
+		}
 		select {
+		case <-laneRunning:
+			laneRunning = e.yieldExecutionSlot(sctx)
 		case request := <-e.ciHandbackCh:
 			handler, ok := step.(CIHandbackStep)
 			if !ok || step.Name() != types.StepCI || e.autoFixLimit(types.StepCI) != 0 {
@@ -2984,6 +3071,7 @@ func (e *Executor) waitForApprovalOrReconcile(ctx context.Context, step Step, sc
 		case <-ctx.Done():
 			return approvalResponse{}, false, e.approvalWaitError(ctx, sctx.Run.ID, step.Name())
 		case <-timer.C:
+			hasChecked = true
 			e.mu.Lock()
 			isReleased := e.ciHandbackReleased
 			e.mu.Unlock()

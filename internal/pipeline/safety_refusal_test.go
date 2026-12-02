@@ -258,11 +258,27 @@ func TestRebaseSafetyRefusalRejectsSkip(t *testing.T) {
 }
 
 // stopCountingSideLanes stands in for the work a review started beside it.
-type stopCountingSideLanes struct{ stops atomic.Int32 }
+// running, when set, is open while that work still runs.
+type stopCountingSideLanes struct {
+	stops   atomic.Int32
+	running chan struct{}
+}
 
 func (l *stopCountingSideLanes) Stop(sctx *StepContext) {
 	l.stops.Add(1)
 	sctx.Log("side lane stopped by the test")
+}
+
+func (l *stopCountingSideLanes) Running() <-chan struct{} {
+	if l.running == nil {
+		return nil
+	}
+	select {
+	case <-l.running:
+		return nil
+	default:
+		return l.running
+	}
 }
 
 // Parking on a native refusal stops the work started beside the review, so no
