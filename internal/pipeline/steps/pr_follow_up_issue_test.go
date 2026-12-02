@@ -13,16 +13,21 @@ import (
 )
 
 // followUpForge is a stand-in forge that records every issue it is asked to
-// file. Only CreateIssue is ever called.
+// file. Only CreateIssue is ever called. With maxBodyChars set it refuses a
+// longer body, as GitHub refuses an issue body over 65536 characters.
 type followUpForge struct {
 	scm.Host
-	err    error
-	issues []string
+	err          error
+	maxBodyChars int
+	issues       []string
 }
 
 func (f *followUpForge) CreateIssue(_ context.Context, title, body string) (string, error) {
 	if f.err != nil {
 		return "", f.err
+	}
+	if f.maxBodyChars > 0 && scm.PRBodyLen(body) > f.maxBodyChars {
+		return "", errors.New("body is too long")
 	}
 	f.issues = append(f.issues, title+"\n"+body)
 	return "https://github.com/test/repo/issues/9", nil
@@ -81,6 +86,24 @@ func TestFileReviewFollowUpIssueFilesOncePerRun(t *testing.T) {
 	}
 	section := reviewFollowUpsSection(sctx, true)
 	if !strings.Contains(section, "https://github.com/test/repo/issues/9") {
+		t.Fatalf("pull request section = %q, want the issue linked", section)
+	}
+}
+
+// GitHub names no pull request body limit here but refuses an issue body over
+// 65536 characters. A run's follow-ups can run past that, so the issue body is
+// held to the pull request body's own bound and the run still files its one
+// issue (issue #517).
+func TestFileReviewFollowUpIssueHoldsALongBodyToTheForgesLimit(t *testing.T) {
+	sctx := followUpRunContext(t, true, []string{strings.Repeat("a long follow-up note ", 4000)})
+	forge := &followUpForge{maxBodyChars: 65536}
+
+	fileReviewFollowUpIssue(sctx, forge, "feature", scm.ProviderGitHub, 0)
+
+	if len(forge.issues) != 1 {
+		t.Fatalf("issues filed = %d, want the run's one issue", len(forge.issues))
+	}
+	if section := reviewFollowUpsSection(sctx, true); !strings.Contains(section, "https://github.com/test/repo/issues/9") {
 		t.Fatalf("pull request section = %q, want the issue linked", section)
 	}
 }

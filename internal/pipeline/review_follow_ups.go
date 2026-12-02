@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/types"
@@ -69,4 +70,81 @@ func RunReviewFollowUps(database *db.DB, runID string) ([]types.Finding, error) 
 		}
 	}
 	return followUps, nil
+}
+
+// HasUnclosedFindingAwaitingVerification reports whether a finding a repair
+// was sent to close is not named in closed. A review question is left to its
+// answer, and an id with no finding in the step's three finding sets keeps its
+// doubt.
+func HasUnclosedFindingAwaitingVerification(sctx *StepContext, closed []string) bool {
+	questions := make(map[string]bool)
+	for _, raw := range []string{sctx.PreviousFindings, sctx.DeferredFindings, sctx.CarriedFindings} {
+		if raw == "" {
+			continue
+		}
+		parsed, err := types.ParseFindingsJSON(raw)
+		if err != nil {
+			continue
+		}
+		for _, finding := range parsed.Items {
+			if finding.Category == types.FindingCategoryReviewQuestion {
+				questions[finding.ID] = true
+			}
+		}
+	}
+	for _, id := range sctx.PendingVerificationIDs {
+		if !slices.Contains(closed, id) && !questions[id] {
+			return true
+		}
+	}
+	return false
+}
+
+// recordCarriedBelowErrorAsFollowUpsJSON moves to the round's follow-ups each
+// reviewer finding below error severity that the outstanding set carried in
+// from an earlier round, and returns the moved ids. A round that did not name
+// every finding awaiting verification closed keeps its warnings and notes
+// blocking, since one may be that finding moved or reworded, and the
+// append-only outstanding set carries them on. The caller moves them once a
+// later round has named each such finding closed and none awaits
+// verification, so they are follow-ups like that round's own (issue #517)
+// rather than a gate on a warning alone. A review question, a pipeline notice,
+// a person's own finding and a selected finding stay where they are, and a
+// payload that cannot be read moves nothing.
+func recordCarriedBelowErrorAsFollowUpsJSON(mergedRaw, carriedRaw string, selectedIDs []string) (string, []string) {
+	if mergedRaw == "" || carriedRaw == "" {
+		return mergedRaw, nil
+	}
+	merged, err := types.ParseFindingsJSON(mergedRaw)
+	if err != nil {
+		return mergedRaw, nil
+	}
+	carried, err := types.ParseFindingsJSON(carriedRaw)
+	if err != nil {
+		return mergedRaw, nil
+	}
+	kept := make([]types.Finding, 0, len(merged.Items))
+	var moved []string
+	for _, item := range merged.Items {
+		isSameAsItem := func(other types.Finding) bool { return SameFinding(other, item) }
+		isFollowUp := item.Severity != types.FindingSeverityError && item.Category == "" && item.Source != types.FindingSourceUser &&
+			!IsReservedFindingID(item.ID) && !slices.Contains(selectedIDs, item.ID) && slices.ContainsFunc(carried.Items, isSameAsItem)
+		if !isFollowUp {
+			kept = append(kept, item)
+			continue
+		}
+		moved = append(moved, item.ID)
+		if !slices.ContainsFunc(merged.FollowUps, isSameAsItem) {
+			merged.FollowUps = append(merged.FollowUps, item)
+		}
+	}
+	if len(moved) == 0 {
+		return mergedRaw, nil
+	}
+	merged.Items = kept
+	encoded, err := types.MarshalFindingsJSON(merged)
+	if err != nil {
+		return mergedRaw, nil
+	}
+	return encoded, moved
 }

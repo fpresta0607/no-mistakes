@@ -68,9 +68,14 @@ func fileReviewFollowUpIssue(sctx *pipeline.StepContext, host scm.Host, branch s
 		writeFindingLine(&body, finding, flavor)
 	}
 	issueBody := redactPRContent(prContent{Body: body.String()}, sctx.WorkDir, nmWorktreesRoot(), testEvidenceDir(sctx)).Body
-	if bodyLimit > 0 {
-		issueBody = scm.ClampPRBody(issueBody, bodyLimit)
+	// A forge that names no limit for a pull request body still has one for an
+	// issue: GitHub refuses a body over 65536 characters. So the issue is held to
+	// the bound the pull request body is already held to.
+	issueLimit := bodyLimit
+	if issueLimit <= 0 {
+		issueLimit = maxPullRequestBodyBytes
 	}
+	issueBody = scm.ClampPRBody(issueBody, issueLimit)
 	url, err = creator.CreateIssue(sctx.Ctx, "Review follow-ups for "+branch, issueBody)
 	if err != nil {
 		sctx.Log(fmt.Sprintf("could not file the review follow-up issue (%v), so the follow-ups stay in the pull request body", err))

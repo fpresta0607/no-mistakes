@@ -2118,6 +2118,17 @@ rounds:
 			pendingVerificationIDs = retainFindingIDs(outstandingFindings, pendingVerificationIDs)
 			selectedOutstandingIDs = retainFindingIDs(outstandingFindings, selectedOutstandingIDs)
 			effectiveFindings = mergeOutstandingFindingsJSON(outstandingFindings, roundFindings, outcome.ReviewedPaths)
+			// A warning or note an earlier round held back while its repair was
+			// unverified is carried here. Once this round names every finding
+			// awaiting verification closed and none is left, it is a follow-up
+			// like this round's own (issue #517).
+			if roundRecord, err := types.ParseFindingsJSON(roundFindings); err == nil && len(pendingVerificationIDs) == 0 && !HasUnclosedFindingAwaitingVerification(sctx, roundRecord.ClosedFindings) {
+				var moved []string
+				effectiveFindings, moved = recordCarriedBelowErrorAsFollowUpsJSON(effectiveFindings, outstandingFindings, selectedOutstandingIDs)
+				if len(moved) > 0 {
+					writeLog(fmt.Sprintf("recorded %d carried review finding(s) below error severity as follow-ups, not blocking: %s", len(moved), strings.Join(moved, ", ")))
+				}
+			}
 			outstandingFindings = effectiveFindings
 			effectiveFindings = recordWithdrawnFindingsJSON(effectiveFindings, withdrawn)
 		}

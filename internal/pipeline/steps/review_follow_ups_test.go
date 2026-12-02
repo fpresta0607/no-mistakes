@@ -52,34 +52,107 @@ func TestRecordBelowErrorAsFollowUps(t *testing.T) {
 	}
 }
 
-func TestHasUnclosedFindingAwaitingVerification(t *testing.T) {
-	t.Parallel()
-	selected := `{"findings":[{"id":"f-1","severity":"error","file":"a.go","line":1,"description":"selected"}]}`
-	deferred := `{"findings":[{"id":"f-2","severity":"error","file":"b.go","line":1,"description":"earlier selection"}]}`
-	carried := `{"findings":[{"id":"q-1","severity":"warning","description":"a question","category":"review-question"}]}`
-	cases := []struct {
-		name    string
-		pending []string
-		closed  []string
-		want    bool
-	}{
-		{name: "nothing awaits verification"},
-		{name: "the selection awaits its verdict", pending: []string{"f-1", "f-2"}, closed: []string{"f-1"}, want: true},
-		{name: "every finding named closed is verified", pending: []string{"f-1", "f-2"}, closed: []string{"f-2", "f-1"}},
-		{name: "an id with no finding keeps its doubt", pending: []string{"gone"}, want: true},
-		{name: "a question is left to its answer", pending: []string{"q-1"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			sctx := &pipeline.StepContext{PreviousFindings: selected, DeferredFindings: deferred, CarriedFindings: carried, PendingVerificationIDs: tc.pending}
-
-			got := hasUnclosedFindingAwaitingVerification(sctx, tc.closed)
-
-			if got != tc.want {
-				t.Fatalf("has unclosed = %v, want %v", got, tc.want)
+// A warning a repair round raised while its repair was still unverified is
+// held at that round's gate, and the outstanding set carries it. Once a later
+// round names every finding awaiting verification closed, the carried warning
+// is a follow-up like that round's own, and the run goes on instead of parking
+// a third time on a warning alone (issue #517). The person declines the warning
+// at the second gate, but the second repair rewrites its line, so it is not
+// settled (#499) and only this rule can release it.
+func TestReviewLoop_ACarriedWarningIsAFollowUpOnceTheRepairIsVerified(t *testing.T) {
+	const (
+		bug  = `{"id":"f-1","severity":"error","file":"feature.txt","line":1,"description":"a bug to fix","action":"ask-user"}`
+		note = `{"id":"f-2","severity":"warning","file":"feature.txt","line":1,"description":"a design note on the repair","action":"ask-user"}`
+	)
+	reviewTurn, fixTurn := 0, 0
+	mock := &sessionMockAgent{}
+	mock.respond = func(opts agent.RunOpts) *agent.Result {
+		switch opts.Purpose {
+		case "review":
+			reviewTurn++
+			switch reviewTurn {
+			case 1:
+				return &agent.Result{Output: []byte(fmt.Sprintf(`{"findings":[%s],"reviewed_paths":["feature.txt","feature2.txt"],%s}`, bug, cleanRereview))}
+			case 2:
+				// The repair did not close the bug, and the rereview raises a
+				// warning on the line the repair changed.
+				return &agent.Result{Output: []byte(fmt.Sprintf(`{"findings":[%s,%s],"reviewed_paths":["feature.txt","feature2.txt"],%s}`, bug, note, cleanRereview))}
+			default:
+				return &agent.Result{Output: []byte(fmt.Sprintf(`{"findings":[],"closed_findings":["f-1"],"reviewed_paths":["feature.txt","feature2.txt"],%s}`, cleanRereview))}
 			}
-		})
+		case "review-fix":
+			fixTurn++
+			if err := os.WriteFile(filepath.Join(opts.CWD, "feature.txt"), []byte(fmt.Sprintf("feature code, fix %d\n", fixTurn)), 0o644); err != nil {
+				t.Errorf("write fix: %v", err)
+			}
+			return &agent.Result{Output: []byte(`{"summary":"fix the bug"}`)}
+		default:
+			t.Errorf("unexpected agent purpose %q", opts.Purpose)
+			return &agent.Result{Output: []byte(`{}`)}
+		}
+	}
+	exec, database, run, repo, workDir := fixRoundScopeHarness(t, mock)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- exec.Execute(ctx, run, repo, workDir) }()
+
+	waitForReviewStatus(t, database, run.ID, types.StepStatusAwaitingApproval)
+	if err := exec.Respond(types.StepReview, types.ActionFix, []string{"f-1"}); err != nil {
+		t.Fatalf("first fix: %v", err)
+	}
+	waitForReviewStatus(t, database, run.ID, types.StepStatusFixReview)
+	steps, err := database.GetStepsByRun(run.ID)
+	if err != nil || len(steps) != 1 || steps[0].FindingsJSON == nil {
+		t.Fatalf("review step = %+v, %v", steps, err)
+	}
+	held, err := types.ParseFindingsJSON(*steps[0].FindingsJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isHeld := false
+	for _, finding := range held.Items {
+		isHeld = isHeld || finding.Description == "a design note on the repair"
+	}
+	if !isHeld {
+		t.Fatalf("second gate = %+v, want the warning held while the bug awaits its verdict", held.Items)
+	}
+	if _, err := exec.RespondWithOverrides(types.StepReview, types.ActionFix, []string{"f-1"}, []string{"f-2"}, nil, nil, ""); err != nil {
+		t.Fatalf("second fix: %v", err)
+	}
+
+	for isRunning := true; isRunning; {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("execute: %v", err)
+			}
+			isRunning = false
+		case <-time.After(50 * time.Millisecond):
+			steps, _ := database.GetStepsByRun(run.ID)
+			if exec.Respond(types.StepReview, types.ActionAbort, nil) == nil {
+				<-done
+				parked := ""
+				if len(steps) == 1 && steps[0].FindingsJSON != nil {
+					parked = *steps[0].FindingsJSON
+				}
+				t.Fatalf("the run parked again on the carried warning: %s", parked)
+			}
+		}
+	}
+	if reviews := reviewCalls(mock.snapshot()); len(reviews) != 3 {
+		t.Fatalf("review turns = %d, want the review and two rereviews", len(reviews))
+	}
+	followUps, err := pipeline.RunReviewFollowUps(database, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	for _, finding := range followUps {
+		notes = append(notes, finding.Description)
+	}
+	if !reflect.DeepEqual(notes, []string{"a design note on the repair"}) {
+		t.Fatalf("run follow-ups = %v, want the carried warning once", notes)
 	}
 }
 

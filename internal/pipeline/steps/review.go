@@ -566,7 +566,7 @@ Risk assessment (after listing all findings):
 			// can clear a selected finding beside a no-op note in its file.
 			findings.ClosedFindings = nil
 		}
-		recordBelowErrorAsFollowUps(sctx.Log, &findings, hasUnclosedFindingAwaitingVerification(sctx, findings.ClosedFindings))
+		recordBelowErrorAsFollowUps(sctx.Log, &findings, pipeline.HasUnclosedFindingAwaitingVerification(sctx, findings.ClosedFindings))
 	}
 
 	// Read the conversation the turn that just ended left behind. Answers
@@ -842,7 +842,7 @@ func (s *ReviewStep) completeCoverageGaps(sctx *pipeline.StepContext, basePrompt
 		repair.split(sctx.Log, &completion)
 		findings.ClosedFindings = append(findings.ClosedFindings, completion.ClosedFindings...)
 	}
-	recordBelowErrorAsFollowUps(sctx.Log, &completion, hasUnclosedFindingAwaitingVerification(sctx, findings.ClosedFindings))
+	recordBelowErrorAsFollowUps(sctx.Log, &completion, pipeline.HasUnclosedFindingAwaitingVerification(sctx, findings.ClosedFindings))
 	findings.FollowUps = append(findings.FollowUps, completion.FollowUps...)
 	findings.Items = append(findings.Items, completion.Items...)
 	findings.ReviewedPaths = mergeReviewedPaths(findings.ReviewedPaths, completion.ReviewedPaths)
