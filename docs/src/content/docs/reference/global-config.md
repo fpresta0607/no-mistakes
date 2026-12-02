@@ -324,16 +324,22 @@ agent_config:
 ```
 
 Each turn then gets `--disable-slash-commands`, which drops every skill and command, the repository's own included.
-Claude Code has no switch for start hooks alone, so no-mistakes reads `claude plugin list --json` where the turn runs and turns off, for that turn only, each enabled plugin whose hooks are all `SessionStart` hooks and which runs no MCP or LSP server, through a `--settings` overlay that sets its `enabledPlugins` entry to false.
+Claude Code has no switch for start hooks alone, so no-mistakes reads `claude plugin list --json` and `claude plugin marketplace list --json` before the turn and turns off, for that turn only, each enabled plugin that brings nothing but skills, commands and `SessionStart` hooks, through a `--settings` overlay that sets its `enabledPlugins` entry to false.
+A plugin stays on when its folder, its manifest or its marketplace entry brings anything else: another hook, hooks declared inline in its manifest, an MCP or LSP server, agents, output styles, themes, monitors, executables in `bin/`, workflows, a settings file, or a manifest or entry key no-mistakes does not know.
+It also stays on when any of these cannot be read, and when its id is installed more than once and any install brings more.
 The step log names the plugins it turned off.
-Every hook that guards tool use still runs: nothing stops hooks as a whole (`--bare`, `--safe-mode` or `disableAllHooks`), a plugin with any other hook stays on, and a plugin whose hooks cannot be read stays on.
+Every hook that guards tool use still runs: nothing stops hooks as a whole (`--bare`, `--safe-mode` or `disableAllHooks`), and a plugin with any hook but a start hook stays on.
+A plugin turned off is off whole for the turn, so its start hook does nothing else either, such as writing environment for later shell commands through `CLAUDE_ENV_FILE`.
+
+`claude plugin list` reads the project settings of the folder it runs in, so when the turn leaves those out, through [`disable_project_settings`](/no-mistakes/reference/repo-config/#disable_project_settings) or a `--setting-sources` in `agent_args_override.claude` without `project` and `local`, both reads run from an empty folder.
+They run once per turn, whatever its retries, and take about a second each.
 
 Two kinds of start text stay:
 
 - A plugin that hooks session start and anything else keeps its start text, because turning it off would stop its other hooks too.
 - A `SessionStart` hook in a settings file (user, project or local) keeps its text, because Claude Code merges the hooks of every settings file and no overlay can take one out.
 
-When `agent_args_override.claude` passes its own `--settings`, no plugin is turned off, since a second `--settings` would replace yours, and when the plugins cannot be listed the turn starts with them all.
+When `agent_args_override.claude` passes its own `--settings`, no plugin is turned off, since a second `--settings` would replace yours, and when the plugins or their marketplaces cannot be listed the turn starts with them all.
 The skill list goes in both cases.
 
 ### Per-run Pi profiles

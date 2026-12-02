@@ -202,7 +202,7 @@ func TestClaudeAgent_LargeStdinReapsGrandchildHoldingPipesOnLeaderExit(t *testin
 	result, err := a.runOnce(context.Background(), RunOpts{
 		Prompt: strings.Repeat("p", 2*1024*1024),
 		CWD:    dir,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("Claude run with inherited-pipe holder: %v", err)
 	}
@@ -490,7 +490,7 @@ func runFakeClaudeResult(t *testing.T, dir, holder string, schema json.RawMessag
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake claude: %v", err)
 	}
-	return (&claudeAgent{bin: bin}).runOnce(context.Background(), RunOpts{Prompt: "p", CWD: dir, JSONSchema: schema, RequireCompletedChildren: true})
+	return (&claudeAgent{bin: bin}).runOnce(context.Background(), RunOpts{Prompt: "p", CWD: dir, JSONSchema: schema, RequireCompletedChildren: true}, nil)
 }
 
 func runFakeCodexResult(t *testing.T, dir, holder string, schema json.RawMessage) (*Result, error) {

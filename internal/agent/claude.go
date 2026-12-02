@@ -98,9 +98,9 @@ type claudeAgent struct {
 	// isLeanStart starts each turn without the operator's skill list and the
 	// text of plugin start hooks (leanStartArgs).
 	isLeanStart bool
-	// listPlugins stands in for `claude plugin list --json` in tests. Nil runs
-	// the configured binary.
-	listPlugins func(ctx context.Context, opts RunOpts) ([]byte, error)
+	// runPluginCLI stands in for running a built `claude plugin` command in
+	// tests. Nil runs it.
+	runPluginCLI func(cmd *exec.Cmd) ([]byte, error)
 	// providerAnswers probes the model API endpoint before a retry after a
 	// failure in which the provider never answered. Nil keeps such a retry on
 	// the plain backoff and step-budget rule.
@@ -182,17 +182,18 @@ func (a *claudeAgent) NeutralizesGateInstructions() bool {
 }
 
 func (a *claudeAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) {
+	leanStartArgs := a.leanStartArgs(ctx, opts)
 	return runWithRetry(ctx, "claude", opts, claudeMaxRetries, claudeRetryClassifier, nil, func() providerProbe { return a.providerProbe(opts) }, func() (*Result, error) {
-		return a.runOnce(ctx, opts)
+		return a.runOnce(ctx, opts, leanStartArgs)
 	})
 }
 
-func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) {
+func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts, leanStartArgs []string) (*Result, error) {
 	resumeID := ""
 	if opts.Session != nil {
 		resumeID = opts.Session.ID
 	}
-	args := append(a.buildArgs(opts.JSONSchema, resumeID), a.leanStartArgs(ctx, opts)...)
+	args := append(a.buildArgs(opts.JSONSchema, resumeID), leanStartArgs...)
 	cmd := exec.CommandContext(ctx, a.bin, args...)
 	cmd.Dir = opts.CWD
 	// Claude Code print mode documents text stdin as its non-interactive

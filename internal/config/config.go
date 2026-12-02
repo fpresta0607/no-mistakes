@@ -1909,9 +1909,9 @@ log_level: info
 #   claude:
 #     model: sonnet
 #     effort: high
-#     # lean_start starts each gate turn without your skill list and the text
-#     # of plugin start hooks, while every hook that guards tool use still runs
-#     # (claude only, off by default).
+#     # lean_start starts each gate turn without your skill list and the start
+#     # text of plugins that bring nothing else, while every hook that guards
+#     # tool use still runs (claude only, off by default).
 #     lean_start: true
 #   opencode:
 #     model: openai/gpt-5
