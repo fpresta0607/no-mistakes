@@ -443,18 +443,10 @@ func stageFilesInDir(wd string, paths []string) error {
 }
 
 func scenarioEditPath(wd, path string) (string, error) {
-	if filepath.IsAbs(path) {
+	if !filepath.IsLocal(path) {
 		return "", fmt.Errorf("path %q must stay under working directory", path)
 	}
-	clean := filepath.Clean(path)
-	full := filepath.Join(wd, clean)
-	rel, err := filepath.Rel(wd, full)
-	if err != nil {
-		return "", fmt.Errorf("resolve %q: %w", path, err)
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path %q must stay under working directory", path)
-	}
+	full := filepath.Join(wd, path)
 	base, err := scenarioExistingBasePath(full)
 	if err != nil {
 		return "", fmt.Errorf("resolve %q: %w", path, err)
