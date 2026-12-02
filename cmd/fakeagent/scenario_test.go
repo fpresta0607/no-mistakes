@@ -191,6 +191,19 @@ func TestApplyEditsInDirRejectsAJunctionOutOfTheWorkingDirectory(t *testing.T) {
 	}
 }
 
+func TestApplyEditsInDirRejectsARootedPathWithoutAVolume(t *testing.T) {
+	dir := t.TempDir()
+
+	err := applyEditsInDir(dir, []Edit{{Path: "/outside-workdir", New: "hello"}})
+
+	if err == nil || !strings.Contains(err.Error(), "working directory") {
+		t.Fatalf("applyEditsInDir with a rooted path: %v, want working directory violation", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "outside-workdir")); !os.IsNotExist(statErr) {
+		t.Fatalf("rooted path was written under the working directory: %v", statErr)
+	}
+}
+
 func TestRunClaudeFailsWhenScenarioEditReplacementMissing(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "note.txt")
