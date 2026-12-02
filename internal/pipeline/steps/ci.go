@@ -912,6 +912,9 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 					s.lastFixedCompletedAt = nil
 					sctx.DeferredFindings = ""
 					s.observedCompletedAt = terminalFailureCompletionTimes(checks)
+					knownFlakeRerunAtHead := func(name string) (string, bool) {
+						return s.transientReruns.knownFlakeAt(name, sctx.Run.HeadSHA)
+					}
 					findings := ciObservationFindings(ciIssues{
 						provider:            host.Provider(),
 						requiredReviews:     requiredReviews(sctx),
@@ -920,6 +923,7 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 						unresolvedCancelled: unresolvedCancelled,
 						mergeConflict:       mergeConflict,
 						reruns:              s.transientReruns.used,
+						knownFlakeReruns:    knownFlakeRerunAtHead,
 						botComments:         reviewBotComments(sctx, host, pr, checks),
 						greenBots:           reviewBotCommentsAlways(sctx),
 					})
