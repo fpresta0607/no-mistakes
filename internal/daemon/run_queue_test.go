@@ -613,7 +613,10 @@ func TestMaxConcurrentRuns_RecoveredParkedRunsWaitWithoutASlot(t *testing.T) {
 	}
 	// A recovered run waits on its decision without a slot, so both take
 	// their answer, and the second answered one then waits for the slot the
-	// first holds while it works.
+	// first holds while it works. Both must have parked first: an answer that
+	// reaches a run before it gives its slot up lets it keep the slot, and the
+	// other run then stays queued with no gate to answer.
+	waitForIdleRuns(t, m, ids...)
 	approve(ids[0])
 	expectQueuedBranch(t, started, "feature/first")
 	approve(ids[1])

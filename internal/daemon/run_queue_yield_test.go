@@ -96,6 +96,28 @@ func waitForSlotWait(t *testing.T, p *paths.Paths, runID string, step types.Step
 	t.Fatalf("run %s never waited for a slot before its %s step", runID, step)
 }
 
+// waitForIdleRuns waits until every named run has given up its execution
+// slot, as a parked run does once it really waits on its decision.
+func waitForIdleRuns(t *testing.T, m *RunManager, runIDs ...string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		idle := 0
+		for _, runID := range runIDs {
+			if m.idleRuns[runID] {
+				idle++
+			}
+		}
+		m.mu.Unlock()
+		if idle == len(runIDs) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("runs %v never all gave up their execution slot", runIDs)
+}
+
 // A run parked on a decision gives up its slot, so a queued run starts in
 // it. Once answered, the parked run goes ahead of a run that has not started.
 func TestMaxConcurrentRuns_ParkedRunGivesUpItsSlotAndResumesFirst(t *testing.T) {
