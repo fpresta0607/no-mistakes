@@ -1367,7 +1367,7 @@ Paths that are this repository's live surface: what an end user runs or sees.
 | | |
 | --- | --- |
 | Type | list of `string` globs |
-| Default | Empty (the live check runs on every change) |
+| Default | Empty (this rule skips no live check) |
 
 ```yaml
 test:
@@ -1381,7 +1381,7 @@ When the list is set and a change touches none of its paths, the Test step does 
 It logs one line that says so and names the rule, and the pull request's Testing section carries the same sentence.
 [`commands.test`](#commandstest) still runs, and its failure still parks the step.
 The record carries no verdict and no scenario, so the pull request's attestation omits `live_validation` instead of claiming one.
-With the list unset, the evidence agent runs on every change whose baseline does not fail.
+With the list unset, the evidence agent runs on every change whose baseline does not fail, unless [`commands.test`](#commandstest) reports that no check reads the changed files.
 
 Entries follow the [`ignore_patterns`](#ignore_patterns) match rules, and they are matched against every changed file, never the `ignore_patterns`-filtered set.
 A rename counts on both sides, so a file moved out of the surface is a change to it.

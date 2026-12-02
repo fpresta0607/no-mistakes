@@ -941,9 +941,10 @@ func repositoryTestInstructionsSection(sctx *pipeline.StepContext) string {
 //   - "no-surface" is a warning finding: the change itself has nothing
 //     no-mistakes can drive live, so it parks and asks whether proceeding
 //     without live validation is acceptable. It is not a silent pass and
-//     not a hard fail. A change that claimed a pass/fail or drove anything
-//     live cannot reach this branch (unmarshalRequiredTestFindings rejects
-//     that masquerade).
+//     not a hard fail. testStepOutcome does not ask for a change with no
+//     product code whose test checks passed (issue #539). A change that
+//     claimed a pass/fail or drove anything live cannot reach this branch
+//     (unmarshalRequiredTestFindings rejects that masquerade).
 //   - "go" adds nothing.
 //
 // Untested scenarios never produce a finding at any verdict. They are listed
