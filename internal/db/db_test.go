@@ -722,7 +722,7 @@ func TestOpenReturnsBusyWhenTheLockOutlastsTheMigrationRetries(t *testing.T) {
 		database.Close()
 		t.Fatal("Open migrated a database whose write lock was never released")
 	}
-	if !isBusyErr(err) {
+	if !IsBusyErr(err) {
 		t.Fatalf("Open error = %v, want SQLITE_BUSY", err)
 	}
 	if elapsed, retried := time.Since(started), (migrationAttempts-1)*migrationRetryWait; elapsed < retried {
