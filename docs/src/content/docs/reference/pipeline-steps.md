@@ -169,14 +169,14 @@ AI code review of your diff. This is probabilistic evidence, not a security or c
   A follow-up is listed with its round in the run's record and, where the PR body publishes finding text, in the PR's Pipeline section, and it joins no outstanding set, spends no fix round and does not park the run.
   The step classifies follow-ups; agent-supplied `follow_ups` are discarded.
   Nothing becomes a follow-up until the rereview names in `closed_findings` every finding awaiting verification, because any report may be one of them moved, reworded or reported where it still reaches; until then a `warning` or `info` finding is decided at the gate like an `error`.
-  A finding outside the repair's change also stays blocking when its anchor cannot be located on an existing line of a readable tracked file, including an obsolete line past the file's end.
+  An `error` outside the repair's change also stays blocking when its anchor cannot be located on an existing line of a readable tracked file, including an obsolete line past the file's end.
   It stays blocking when it lands in the repair's hunks or their three context lines, the repair changed its file without line hunks, or it sits in a file no earlier round judged.
-  Every finding stays blocking until the rereview names in `closed_findings` every finding awaiting verification, because any of them may be such a finding moved, reworded or reported where it still reaches.
-  A finding repeating the description of any open finding is not new, so it stays blocking too.
+  An `error` repeating the description of any open finding is not new, so it stays blocking too.
   A deferred finding no repair was sent to close cannot clear in this round, so it holds nothing back and stays outstanding.
   Risk fields still describe the whole branch: the prompt hands the rereview the previous `risk_level` and asks it to change that only for what the repair changed.
 - Reports the run's follow-ups once, from every review round, each once.
-  Where the PR body publishes finding text ([`pr.publish_intent`](/no-mistakes/reference/repo-config/#prpublish_intent)), the PR step files them as one follow-up issue and the PR's Pipeline section links it.
+  Where the PR body publishes finding text ([`pr.publish_intent`](/no-mistakes/reference/repo-config/#prpublish_intent)), the PR step files the follow-ups recorded by then as one follow-up issue and the PR's Pipeline section links it.
+  A follow-up recorded after the issue is filed, such as in a Review round that a CI repair restarts, stays in the run's record and the Pipeline section and does not reach the issue.
   GitHub is the one forge that files such an issue, so on another forge nothing is filed or linked.
   A run files at most one such issue however often its PR step runs, and a run with no follow-ups files none.
   A retry that carries the Review step reuses the issue its source run filed for those rounds rather than filing another.

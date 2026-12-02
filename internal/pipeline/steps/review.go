@@ -310,12 +310,14 @@ Previous review findings to address:
 	// The action vocabulary below also classifies by remedy as well as by topic:
 	// a finding whose smallest honest remedy would extend the change (durable
 	// state, a schema change, background/retry/persistence machinery, a new
-	// subsystem) parks at the existing ask-user gate even when the defect reads
-	// as mechanical, because the authorization needed is for the remedy, not the
-	// defect. This deliberately adds no field, detector, or second reviewer - a
-	// scope verifier would be exactly the machinery being prevented - and it
-	// runs with the grain of ActionOrDefault, which already fails an
-	// unclassified finding closed to ask-user.
+	// subsystem) is classified ask-user even when the defect reads as
+	// mechanical, because the authorization needed is for the remedy, not the
+	// defect. Only an error with that action parks. A lower one becomes a
+	// follow-up once no finding a repair was sent to close still awaits a
+	// closed verdict. This deliberately adds no field, detector, or second
+	// reviewer - a scope verifier would be exactly the machinery being
+	// prevented - and it runs with the grain of ActionOrDefault, which already
+	// fails an unclassified finding closed to ask-user.
 	//
 	// A finding names its class, not one site: the rule after the anchor rule
 	// asks the reviewer to list, in the same finding, every other place in the
