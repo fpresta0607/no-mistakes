@@ -1106,6 +1106,58 @@ func TestClaudeAgent_BackgroundWorkAfterResult(t *testing.T) {
 	})
 }
 
+// Issue #470: an agent that exits with a child it started still alive. An
+// evidence turn requires completed children: a child that leaves inside the
+// settle window, as a browser's processes do while they close, keeps the
+// result, and one that outlives it is still refused. A repair turn does not
+// require them, so the child is ended with the turn and the result kept.
+func TestClaudeAgent_ChildLeftRunningAtExit(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		lifetime                 time.Duration
+		isCompletedChildRequired bool
+		isRefused                bool
+	}{
+		{name: "evidence turn keeps the result when the child exits inside the settle window", lifetime: 3 * time.Second, isCompletedChildRequired: true},
+		{name: "evidence turn is refused when the child outlives the settle window", lifetime: 30 * time.Second, isCompletedChildRequired: true, isRefused: true},
+		{name: "repair turn ends the child and keeps the result", lifetime: 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange
+			t.Setenv("NM_CLAUDE_STDIN_HELPER", "result-then-exit-leaving-child")
+			t.Setenv("NM_CLAUDE_STDIN_CHILD_LIFETIME", tc.lifetime.String())
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+
+			// Act
+			res, err := newClaudeStdinHelperAgent(t).runOnce(ctx, RunOpts{
+				Prompt:                   "test",
+				CWD:                      t.TempDir(),
+				JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
+				RequireCompletedChildren: tc.isCompletedChildRequired,
+			})
+
+			// Assert
+			if ctx.Err() != nil {
+				t.Fatalf("budget spent, err = %v, want the turn settled inside it", err)
+			}
+			if tc.isRefused {
+				namesChild := regexp.MustCompile(`(active owned children: |last observed )pid \d+`)
+				if !errors.Is(err, ErrCompletionUnverified) || !namesChild.MatchString(err.Error()) {
+					t.Fatalf("err = %v, want the completion refusal naming the child", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v, want the finished result", err)
+			}
+			if string(res.Output) != `{"ok":true}` {
+				t.Fatalf("output = %s, want the result", res.Output)
+			}
+		})
+	}
+}
+
 // Issue #277: the process no-mistakes starts is not always the Claude CLI. The
 // npm claude.cmd shim starts it as a child, and so does the Windows hidden
 // desktop helper every Test turn runs under; the CLI also keeps its stdio MCP
@@ -1309,6 +1361,24 @@ func TestClaudeStdinHelper(t *testing.T) {
 		return
 	case "background-child":
 		time.Sleep(30 * time.Second)
+		return
+	case "result-then-exit-leaving-child":
+		// A result and a clean exit while a child the agent started, such as a
+		// browser still closing or a server it never stopped, lives on for
+		// NM_CLAUDE_STDIN_CHILD_LIFETIME (issue #470).
+		child := exec.Command(os.Args[0], "-test.run=^TestClaudeStdinHelper$")
+		child.Env = append(os.Environ(), "NM_CLAUDE_STDIN_HELPER=lingering-child")
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		emitClaudeHelperResult()
+		return
+	case "lingering-child":
+		lifetime, err := time.ParseDuration(os.Getenv("NM_CLAUDE_STDIN_CHILD_LIFETIME"))
+		if err != nil {
+			os.Exit(7)
+		}
+		time.Sleep(lifetime)
 		return
 	case "shim":
 		// Issue #277: npm's claude.cmd, like the Windows desktop helper, is

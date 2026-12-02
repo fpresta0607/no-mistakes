@@ -16,10 +16,13 @@ import (
 // ownedChildrenSettleWindow bounds how long the owned-children probe re-checks
 // an exited agent's process group or job before refusing its result (issue
 // #1614). A member that was merely finishing when the leader exited - a test
-// runner's last worker, a toolchain helper mid-shutdown - leaves inside this
-// window, while a genuinely surviving child is still refused and reaped by the
-// deferred group terminate.
-const ownedChildrenSettleWindow = 2 * time.Second
+// runner's last worker, a toolchain helper mid-shutdown, a browser whose
+// processes are still closing after the agent stopped it (issue #470) - leaves
+// inside this window, while a genuinely surviving child is still refused and
+// reaped by the deferred group terminate. The probe returns as soon as the
+// group or job is empty, so the window costs a turn nothing unless a child
+// lingers.
+const ownedChildrenSettleWindow = 5 * time.Second
 
 // ErrCompletionUnverified marks a RequireCompletedChildren turn whose result
 // does not count: work the agent started was still running when it ended, or

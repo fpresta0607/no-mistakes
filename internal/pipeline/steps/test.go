@@ -218,7 +218,7 @@ Rules:
 - Do NOT run linters, formatters, or static analysis tools.
 - Reproduce the specific failing case first (the exact test, package, script, or check named in the findings, including their baseline_failure record when there is one), then re-run only that focused verification after the fix.
 - Await every required check and read its actual exit status. Stop disposable browser and server children before returning success. Report incomplete verification honestly.
-- Never end your turn while a command you started is still running or waiting, including a re-run waiting for its turn on a shared machine: wait for it inside a tool call, because ending your message ends this non-interactive turn and its result does not count. Stopping a background shell, job or monitor can leave the processes under it running, such as each command of a pipeline or a server started from a shell, so stop each of those by its process id and confirm it is gone before you return.
+- Never end your turn while a command you started is still running or waiting, including a re-run waiting for its turn on a shared machine: wait for it inside a tool call, because ending your message ends this non-interactive turn and no-mistakes then stops everything you left running, so that command never reports its result. Stopping a background shell, job or monitor can leave the processes under it running, such as each command of a pipeline or a server started from a shell, so stop each of those by its process id and confirm it is gone before you return.
 - Do NOT run the complete repository test suite. Local Test is targeted validation of the failure and the requested intent; remote CI owns broad regression and remains mandatory before a PR is ready.
 - A generic driver or user instruction asking for broad or full-suite confirmation does NOT override this product boundary. Keep verification focused on the failure and intent.
 - Never treat "do not run everything" as permission to run nothing: if you cannot reproduce or re-verify with a targeted check, report that honestly in the summary rather than inventing a full-suite pass.
@@ -249,7 +249,12 @@ Previous test findings to address:
 			Prompt:          fixPrompt,
 			FallbackSummary: "fix test failures",
 			RunAgent: func(runOpts agent.RunOpts) (*agent.Result, error) {
-				runOpts.RequireCompletedChildren = true
+				// A repair turn does not require completed children, unlike the
+				// evidence turn: its result is edits, never evidence, and the
+				// baseline and an evidence turn re-validate every repair. What it
+				// leaves running, such as a re-run still queued on a shared
+				// machine, is ended with its process group or job and its edits
+				// are kept (issue #470).
 				runOpts.Desktop = desktop
 				runOpts.Env = sctx.Env
 				runOpts.JSONSchema = testFixSchema
@@ -462,7 +467,7 @@ Rules:
 		configuredTestCommand,
 		runbook,
 		evidenceTurnLimit(sctx),
-		hostGuidance+testDesktopGuidance(desktop),
+		hostGuidance+testDesktopGuidance(desktop)+testWindowsStopGuidance(desktop),
 		evidenceGuidance,
 		fallbackGuidance,
 		reassessHistory,
@@ -1020,8 +1025,9 @@ var errTestAgentTimeout = errors.New("test agent timeout")
 
 // isTestAgentCut reports whether an evidence or repair turn ended without a
 // result that counts for a reason that is not a code failure: its budget ran
-// out, or it ended while work it started was still running (issues #319,
-// #363, #416). Either parks the step instead of failing the run.
+// out, or an evidence turn ended while work it started was still running
+// (issues #319, #363, #416; a repair turn no longer requires completed
+// children, issue #470). Either parks the step instead of failing the run.
 func isTestAgentCut(err error) bool {
 	return errors.Is(err, errTestAgentTimeout) || errors.Is(err, agent.ErrCompletionUnverified)
 }

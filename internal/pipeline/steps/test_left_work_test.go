@@ -124,3 +124,50 @@ func TestTestStep_FixOfALeftWorkNoticeAloneRerunsOnlyValidation(t *testing.T) {
 		t.Fatalf("prompts = %q, want exactly one evidence turn and no repair turn", prompts)
 	}
 }
+
+// Issue #470: a repair turn's result is edits that the baseline and an
+// evidence turn re-validate, so it does not require completed children and
+// what it leaves running, such as a re-run still queued on a shared machine,
+// is ended with its edits kept. The evidence turn still requires them, so an
+// evidence go over an unawaited check is still refused (#1449).
+func TestTestStep_RepairTurnKeepsItsEditsWithoutRequiringCompletedChildren(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	dir, baseSHA, headSHA := setupGitRepo(t)
+	gitCmd(t, dir, "checkout", "--detach", headSHA)
+	var isRepairRequired, isEvidenceRequired []bool
+	ag := &mockAgent{name: "test", runFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
+		if strings.Contains(opts.Prompt, "Fix the failing tests") {
+			isRepairRequired = append(isRepairRequired, opts.RequireCompletedChildren)
+			if err := os.WriteFile(filepath.Join(dir, "fix.txt"), []byte("fixed"), 0o644); err != nil {
+				return nil, err
+			}
+			return &agent.Result{Output: json.RawMessage(`{"summary":"fix the required check"}`)}, nil
+		}
+		isEvidenceRequired = append(isEvidenceRequired, opts.RequireCompletedChildren)
+		return &agent.Result{Output: json.RawMessage(passingScenarioFindingsJSON)}, nil
+	}}
+	sctx := newTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{Test: "exit 0"})
+	sctx.Fixing = true
+	sctx.PreviousFindings = `{"findings":[{"id":"required-check","severity":"error","description":"Required check failed","action":"auto-fix"}]}`
+
+	// Act
+	outcome, err := (&TestStep{}).Execute(sctx)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("Execute() error = %v, want the repaired head validated", err)
+	}
+	if outcome == nil || outcome.NeedsApproval {
+		t.Fatalf("outcome = %#v, want the repair validated without a park", outcome)
+	}
+	if len(isRepairRequired) != 1 || isRepairRequired[0] {
+		t.Fatalf("repair turns requiring completed children = %v, want one repair turn that does not", isRepairRequired)
+	}
+	if len(isEvidenceRequired) != 1 || !isEvidenceRequired[0] {
+		t.Fatalf("evidence turns requiring completed children = %v, want one evidence turn that does", isEvidenceRequired)
+	}
+	if got := gitCmd(t, dir, "ls-tree", "--name-only", "HEAD", "fix.txt"); got != "fix.txt" {
+		t.Fatalf("HEAD tree holds %q, want the repair's fix.txt kept", got)
+	}
+}
