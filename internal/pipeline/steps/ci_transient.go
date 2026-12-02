@@ -113,14 +113,33 @@ type rerunRollupState struct {
 type checkRerunBudget struct {
 	spent  map[string]int
 	rollup map[string]rerunRollupState
+	// knownFlakes records the checks this run re-ran because the CI fixer named
+	// an open flaky-test issue for them. It is the "once" guard (a check is
+	// re-run for a known flake at most once per head) and the memory that lets a
+	// later failure of that same check name the issue instead of re-entering the
+	// fix loop. The rerun itself is paid for from spent, the shared budget.
+	knownFlakes map[string]knownFlakeRerun
+}
+
+// knownFlakeRerun is the flaky-test issue a check was re-run for, and the
+// pipeline head the rerun certifies.
+type knownFlakeRerun struct {
+	issue   string
+	headSHA string
 }
 
 // persistedRerunBudget is the on-disk shape of a checkRerunBudget. It is a
 // named type rather than an inline literal so a field added here is a
 // compile-time decision about what must survive a restart.
 type persistedRerunBudget struct {
-	Spent  map[string]int                  `json:"spent,omitempty"`
-	Rollup map[string]persistedRollupState `json:"rollup,omitempty"`
+	Spent       map[string]int                  `json:"spent,omitempty"`
+	Rollup      map[string]persistedRollupState `json:"rollup,omitempty"`
+	KnownFlakes map[string]persistedKnownFlake  `json:"known_flakes,omitempty"`
+}
+
+type persistedKnownFlake struct {
+	Issue   string `json:"issue"`
+	HeadSHA string `json:"head_sha"`
 }
 
 type persistedRollupState struct {
@@ -133,10 +152,16 @@ type persistedRollupState struct {
 // marshal renders the budget for persistence. An empty budget marshals to the
 // empty string so a run that never spent a rerun writes nothing.
 func (b *checkRerunBudget) marshal() (string, error) {
-	if len(b.spent) == 0 && len(b.rollup) == 0 {
+	if len(b.spent) == 0 && len(b.rollup) == 0 && len(b.knownFlakes) == 0 {
 		return "", nil
 	}
 	payload := persistedRerunBudget{Spent: b.spent}
+	if len(b.knownFlakes) > 0 {
+		payload.KnownFlakes = make(map[string]persistedKnownFlake, len(b.knownFlakes))
+		for name, flake := range b.knownFlakes {
+			payload.KnownFlakes[name] = persistedKnownFlake{Issue: flake.issue, HeadSHA: flake.headSHA}
+		}
+	}
 	if len(b.rollup) > 0 {
 		payload.Rollup = make(map[string]persistedRollupState, len(b.rollup))
 		for name, state := range b.rollup {
@@ -174,6 +199,10 @@ func (b *checkRerunBudget) unmarshal(encoded string) error {
 	if b.spent == nil {
 		b.spent = map[string]int{}
 	}
+	b.knownFlakes = make(map[string]knownFlakeRerun, len(payload.KnownFlakes))
+	for name, flake := range payload.KnownFlakes {
+		b.knownFlakes[name] = knownFlakeRerun{issue: flake.Issue, headSHA: flake.HeadSHA}
+	}
 	b.rollup = make(map[string]rerunRollupState, len(payload.Rollup))
 	for name, state := range payload.Rollup {
 		observedLinks := make(map[string]bool, len(state.ObservedLinks))
@@ -200,6 +229,26 @@ func (b *checkRerunBudget) remaining(name string, limit int) int {
 }
 
 func (b *checkRerunBudget) used(name string) int { return b.spent[name] }
+
+// recordKnownFlake notes that name was re-run for the open flaky-test issue at
+// the pipeline head. It is persisted together with the spend that paid for the
+// rerun.
+func (b *checkRerunBudget) recordKnownFlake(name, issue, headSHA string) {
+	if b.knownFlakes == nil {
+		b.knownFlakes = map[string]knownFlakeRerun{}
+	}
+	b.knownFlakes[name] = knownFlakeRerun{issue: issue, headSHA: headSHA}
+}
+
+// knownFlakeAt returns the issue name was re-run for at headSHA. A record made
+// at another head says nothing about this one.
+func (b *checkRerunBudget) knownFlakeAt(name, headSHA string) (string, bool) {
+	flake, ok := b.knownFlakes[name]
+	if !ok || flake.headSHA != headSHA {
+		return "", false
+	}
+	return flake.issue, true
+}
 
 // spend records one rerun against check's name and the pipeline head it
 // certifies, along with the completion reported at that moment.
@@ -269,8 +318,9 @@ func (b *checkRerunBudget) retireResolvedReruns(checks []scm.Check, currentHead 
 		return false, nil
 	}
 	candidate := &checkRerunBudget{
-		spent:  b.spent,
-		rollup: make(map[string]rerunRollupState, len(b.rollup)-len(retirable)),
+		spent:       b.spent,
+		knownFlakes: b.knownFlakes,
+		rollup:      make(map[string]rerunRollupState, len(b.rollup)-len(retirable)),
 	}
 	for name, state := range b.rollup {
 		if !retirable[name] {

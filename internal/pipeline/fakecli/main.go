@@ -1043,6 +1043,20 @@ func fakeCIGHRerun() {
 	os.Exit(0)
 }
 
+// fakeCIGHIssueView answers `gh issue view <number> --json state` from
+// FAKE_CLI_ISSUE_STATES, a comma-separated list of number=STATE pairs. An issue
+// the list does not name fails like an issue the repository does not have.
+func fakeCIGHIssueView(number string) {
+	for _, pair := range strings.Split(os.Getenv("FAKE_CLI_ISSUE_STATES"), ",") {
+		if issue, state, ok := strings.Cut(strings.TrimSpace(pair), "="); ok && issue == number {
+			fmt.Printf("{\"state\":%q,\"url\":\"https://github.com/test/repo/issues/%s\"}\n", state, number)
+			os.Exit(0)
+		}
+	}
+	fmt.Fprintf(os.Stderr, "issue %s not found\n", number)
+	os.Exit(1)
+}
+
 func fakeCIGHSequenceHandler(args []string) {
 	state := os.Getenv("FAKE_CLI_STATE")
 	checksPath := os.Getenv("FAKE_CLI_CHECKS_PATH")
@@ -1055,6 +1069,9 @@ func fakeCIGHSequenceHandler(args []string) {
 		os.Exit(0)
 	}
 	fakeGHHandlePRContentCommands(args, joined)
+	if len(args) >= 3 && args[0] == "issue" && args[1] == "view" {
+		fakeCIGHIssueView(args[2])
+	}
 	if strings.Contains(joined, "pr view") && strings.Contains(joined, "--json mergeable") {
 		if mergeableErr != "" {
 			fmt.Fprintln(os.Stderr, mergeableErr)

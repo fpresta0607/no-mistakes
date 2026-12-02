@@ -554,6 +554,20 @@ type CheckRerunner interface {
 	RerunCheck(ctx context.Context, pr *PR, check Check) error
 }
 
+// IssueStateReader reports whether an issue of the PR's own repository is
+// still open. Like CheckRerunner it is optional rather than a Host method: a
+// backend that cannot read issue state simply does not implement it, and
+// callers type-assert (host.(IssueStateReader)) before use. It exists so a
+// claim the CI fixer made about a tracked issue is checked against the forge
+// instead of trusted.
+type IssueStateReader interface {
+	// IssueOpen reports whether the issue ref names is open. ref is an issue
+	// number ("#12" or "12") or an issue URL of this host's own repository. A
+	// ref that names no issue of that repository, or a repository the backend
+	// does not know, is an error: the answer fails closed rather than guessing.
+	IssueOpen(ctx context.Context, ref string) (bool, error)
+}
+
 // RepoPath extracts a repository path from a git remote or web URL. Nested
 // namespaces are preserved. Azure DevOps remotes use project/repository.
 func RepoPath(remoteURL string) string {
