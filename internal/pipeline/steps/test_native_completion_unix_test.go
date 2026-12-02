@@ -35,7 +35,10 @@ func TestTestNativeEarlyResultChildCompletion(t *testing.T) {
 			if mode == "failure" {
 				code = 7
 			}
-			script := "#!/bin/sh\ncat > " + quote(recording) + "\ntrap " + quote("printf cancelled > "+quote(cancelled)+"; exit 143") + " TERM\n(while [ ! -e " + quote(release) + " ]; do sleep 0.02; done; printf '%s' completed > " + quote(completed) + fmt.Sprintf("; exit %d) &\nchild=$!\nprintf '%%s\\n' ", code) + quote(payload) + "\nprintf '%s' \"$$\" > " + quote(ready) + "\n"
+			// Every turn's prompt is appended: an early repair turn no longer
+			// parks on its own (issue #470), so the evidence turn after it is
+			// recorded too, and the repair prompt's obligations must survive it.
+			script := "#!/bin/sh\ncat >> " + quote(recording) + "\ntrap " + quote("printf cancelled > "+quote(cancelled)+"; exit 143") + " TERM\n(while [ ! -e " + quote(release) + " ]; do sleep 0.02; done; printf '%s' completed > " + quote(completed) + fmt.Sprintf("; exit %d) &\nchild=$!\nprintf '%%s\\n' ", code) + quote(payload) + "\nprintf '%s' \"$$\" > " + quote(ready) + "\n"
 			early := strings.HasPrefix(mode, "early-")
 			if mode == "early-exit-redirected" {
 				script = strings.Replace(script, ") &\nchild=$!", ") >/dev/null 2>&1 &\nchild=$!", 1)
@@ -60,7 +63,7 @@ func TestTestNativeEarlyResultChildCompletion(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			sctx.Ctx = ctx
-			// An early-exit turn spends the fixed 2s owned-children settle window
+			// An early-exit turn spends the whole 5s owned-children settle window
 			// probing silently, plus process start and teardown, so on a loaded
 			// runner a tighter silent budget expired first and parked as
 			// test-agent-timeout instead of test-agent-left-work (issue #455).

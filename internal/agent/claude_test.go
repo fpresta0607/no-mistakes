@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kunchenguid/no-mistakes/internal/e2edaemon"
 )
 
 func TestClaudeAgent_BuildArgs(t *testing.T) {
@@ -1106,6 +1108,97 @@ func TestClaudeAgent_BackgroundWorkAfterResult(t *testing.T) {
 	})
 }
 
+// Issue #470: an agent that exits with a child it started still alive. An
+// evidence turn requires completed children: a child that leaves inside the
+// settle window, as a browser's processes do while they close, keeps the
+// result, and one that outlives it is still refused. A turn without the
+// requirement keeps the result. Either way the child is gone once the turn
+// returns, because it is stopped with the turn's process group or job.
+func TestClaudeAgent_ChildLeftRunningAtExit(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		lifetime                 time.Duration
+		isCompletedChildRequired bool
+		isRefused                bool
+	}{
+		{name: "evidence turn keeps the result when the child exits inside the settle window", lifetime: 3 * time.Second, isCompletedChildRequired: true},
+		{name: "evidence turn is refused when the child outlives the settle window", lifetime: 30 * time.Second, isCompletedChildRequired: true, isRefused: true},
+		{name: "a turn without the requirement ends the child and keeps the result", lifetime: 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Arrange
+			t.Setenv("NM_CLAUDE_STDIN_HELPER", "result-then-exit-leaving-child")
+			t.Setenv("NM_CLAUDE_STDIN_CHILD_LIFETIME", tc.lifetime.String())
+			pidFile := filepath.Join(t.TempDir(), "child.pid")
+			t.Setenv("NM_CLAUDE_STDIN_CHILD_PID_FILE", pidFile)
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			defer cancel()
+
+			// Act
+			res, err := newClaudeStdinHelperAgent(t).runOnce(ctx, RunOpts{
+				Prompt:                   "test",
+				CWD:                      t.TempDir(),
+				JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
+				RequireCompletedChildren: tc.isCompletedChildRequired,
+			})
+
+			// Assert
+			if ctx.Err() != nil {
+				t.Fatalf("budget spent, err = %v, want the turn settled inside it", err)
+			}
+			rawPID, readErr := os.ReadFile(pidFile)
+			if readErr != nil {
+				t.Fatalf("read child pid: %v", readErr)
+			}
+			childPID, convErr := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+			if convErr != nil {
+				t.Fatalf("child pid %q: %v", rawPID, convErr)
+			}
+			if !isProcessGoneWithin(t, childPID, 5*time.Second) {
+				t.Fatalf("child pid %d still running after the turn returned, want it stopped with the turn", childPID)
+			}
+			if tc.isRefused {
+				namesChild := regexp.MustCompile(`(active owned children: |last observed )pid \d+`)
+				if !errors.Is(err, ErrCompletionUnverified) || !namesChild.MatchString(err.Error()) {
+					t.Fatalf("err = %v, want the completion refusal naming the child", err)
+				}
+				// The refused turn finished with its output, so the result
+				// carries it for a caller that decides to keep part of it.
+				if res == nil || string(res.Output) != `{"ok":true}` {
+					t.Fatalf("result = %+v, want the finished structured output beside the refusal", res)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v, want the finished result", err)
+			}
+			if string(res.Output) != `{"ok":true}` {
+				t.Fatalf("output = %s, want the result", res.Output)
+			}
+		})
+	}
+}
+
+// isProcessGoneWithin reports whether pid stops being a live process within
+// window, reading the OS process table.
+func isProcessGoneWithin(t *testing.T, pid int, window time.Duration) bool {
+	t.Helper()
+	deadline := time.Now().Add(window)
+	for {
+		isAlive, err := e2edaemon.ProcessAlive(pid)
+		if err != nil {
+			t.Fatalf("probe pid %d: %v", pid, err)
+		}
+		if !isAlive {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // Issue #277: the process no-mistakes starts is not always the Claude CLI. The
 // npm claude.cmd shim starts it as a child, and so does the Windows hidden
 // desktop helper every Test turn runs under; the CLI also keeps its stdio MCP
@@ -1309,6 +1402,27 @@ func TestClaudeStdinHelper(t *testing.T) {
 		return
 	case "background-child":
 		time.Sleep(30 * time.Second)
+		return
+	case "result-then-exit-leaving-child":
+		// A result and a clean exit while a child the agent started, such as a
+		// browser still closing or a server it never stopped, lives on for
+		// NM_CLAUDE_STDIN_CHILD_LIFETIME (issue #470).
+		child := exec.Command(os.Args[0], "-test.run=^TestClaudeStdinHelper$")
+		child.Env = append(os.Environ(), "NM_CLAUDE_STDIN_HELPER=lingering-child")
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		if err := os.WriteFile(os.Getenv("NM_CLAUDE_STDIN_CHILD_PID_FILE"), []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+			os.Exit(2)
+		}
+		emitClaudeHelperResult()
+		return
+	case "lingering-child":
+		lifetime, err := time.ParseDuration(os.Getenv("NM_CLAUDE_STDIN_CHILD_LIFETIME"))
+		if err != nil {
+			os.Exit(7)
+		}
+		time.Sleep(lifetime)
 		return
 	case "shim":
 		// Issue #277: npm's claude.cmd, like the Windows desktop helper, is

@@ -265,7 +265,7 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 				stderrWG.Wait()
 				retErr := fmt.Errorf("claude completion is unverified: background work outlived the result by %s: %w", claudeResultGrace, errors.Join(waitErr, ctx.Err()))
 				emitAgentExited(opts, "claude", pid, retErr)
-				return resultFromUsage(usage), retErr
+				return refusedClaudeResult(waitErr, result, opts.JSONSchema, usage, resumeID), retErr
 			}
 		}
 		if opts.OnChunk != nil {
@@ -287,7 +287,7 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 		if ctx.Err() != nil || opts.RequireCompletedChildren || !claudeFinishedWithOutput(result, opts.JSONSchema) {
 			retErr := claudeExitError(waitErr, string(stderrBuf), result.terminalAPIError(), stdoutTail.evidence(result))
 			emitAgentExited(opts, "claude", pid, retErr)
-			return resultFromUsage(usage), retErr
+			return refusedClaudeResult(waitErr, result, opts.JSONSchema, usage, resumeID), retErr
 		}
 		if opts.OnChunk != nil {
 			opts.OnChunk(fmt.Sprintf("claude exited after completing its result: %v; using the result", waitErr))
@@ -300,7 +300,22 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 		return resultFromUsage(usage), retErr
 	}
 
-	res, err := finalizeClaudeResult(result, opts.JSONSchema, usage)
+	res, err := finishedClaudeResult(result, opts.JSONSchema, usage, resumeID)
+	if errors.Is(err, errNoStructuredOutput) && opts.OnChunk != nil {
+		opts.OnChunk(fmt.Sprintf("structured output missing: subtype=%s, text_len=%d, input_tokens=%d, output_tokens=%d",
+			result.Subtype, len(result.text), usage.InputTokens, usage.OutputTokens))
+		opts.OnChunk(fmt.Sprintf("raw result event: %s", string(result.rawEvent)))
+	}
+	emitAgentExited(opts, "claude", pid, err)
+	return res, err
+}
+
+func (a *claudeAgent) Close() error { return nil }
+
+// finishedClaudeResult builds the Result a finished claude turn returns,
+// including the session facts a later turn needs.
+func finishedClaudeResult(result *claudeResult, schema json.RawMessage, usage TokenUsage, resumeID string) (*Result, error) {
+	res, err := finalizeClaudeResult(result, schema, usage)
 	if res != nil {
 		res.SessionID = result.sessionID
 		res.Resumed = resumeID != ""
@@ -315,16 +330,21 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error
 			res.ModelProvider = "anthropic"
 		}
 	}
-	if errors.Is(err, errNoStructuredOutput) && opts.OnChunk != nil {
-		opts.OnChunk(fmt.Sprintf("structured output missing: subtype=%s, text_len=%d, input_tokens=%d, output_tokens=%d",
-			result.Subtype, len(result.text), usage.InputTokens, usage.OutputTokens))
-		opts.OnChunk(fmt.Sprintf("raw result event: %s", string(result.rawEvent)))
-	}
-	emitAgentExited(opts, "claude", pid, err)
 	return res, err
 }
 
-func (a *claudeAgent) Close() error { return nil }
+// refusedClaudeResult is the Result beside a wait error. When the turn finished
+// with its output and only the owned-children check refused it
+// (ErrCompletionUnverified), the result carries that output so a caller that
+// decides to keep part of it can; see ErrCompletionUnverified.
+func refusedClaudeResult(waitErr error, result *claudeResult, schema json.RawMessage, usage TokenUsage, resumeID string) *Result {
+	if errors.Is(waitErr, ErrCompletionUnverified) && claudeFinishedWithOutput(result, schema) {
+		if res, err := finishedClaudeResult(result, schema, usage, resumeID); err == nil {
+			return res
+		}
+	}
+	return resultFromUsage(usage)
+}
 
 func claudeExitError(waitErr error, stderr string, apiErr *claudeAPIError, evidence string) error {
 	if apiErr == nil {

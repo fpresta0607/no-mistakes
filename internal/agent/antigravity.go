@@ -142,15 +142,29 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, 
 
 	waitErr := started.wait()
 	stderrWG.Wait()
-	if waitErr != nil {
-		stderr := strings.TrimSpace(string(stderrBuf))
-		if stderr != "" {
-			retErr := fmt.Errorf("antigravity exited: %w: %s", waitErr, stderr)
-			emitAgentExited(opts, "antigravity", pid, retErr)
-			return failedResult(pp.usage, pp.sessionID), retErr
+	// finished builds the Result of the turn's final output. The success path
+	// returns it, and so does a turn the owned-children check refused after it
+	// finished (ErrCompletionUnverified).
+	finished := func() (*Result, error) {
+		res, err := finalizeTextResult("antigravity", pp.finalText(), opts.JSONSchema, pp.usage)
+		if res != nil && pp.sessionID != "" {
+			res.SessionID = pp.sessionID
+			res.Provider = "antigravity"
+			res.Resumed = requestedSession != "" && requestedSession == pp.sessionID
 		}
+		return res, err
+	}
+	if waitErr != nil {
 		retErr := fmt.Errorf("antigravity exited: %w", waitErr)
+		if stderr := strings.TrimSpace(string(stderrBuf)); stderr != "" {
+			retErr = fmt.Errorf("antigravity exited: %w: %s", waitErr, stderr)
+		}
 		emitAgentExited(opts, "antigravity", pid, retErr)
+		if errors.Is(waitErr, ErrCompletionUnverified) && pp.errorMessage == "" {
+			if res, finishErr := finished(); finishErr == nil {
+				return res, retErr
+			}
+		}
 		return failedResult(pp.usage, pp.sessionID), retErr
 	}
 
@@ -160,13 +174,7 @@ func (a *antigravityAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, 
 		return failedResult(pp.usage, pp.sessionID), retErr
 	}
 
-	text := pp.finalText()
-	res, err := finalizeTextResult("antigravity", text, opts.JSONSchema, pp.usage)
-	if res != nil && pp.sessionID != "" {
-		res.SessionID = pp.sessionID
-		res.Provider = "antigravity"
-		res.Resumed = requestedSession != "" && requestedSession == pp.sessionID
-	}
+	res, err := finished()
 	emitAgentExited(opts, "antigravity", pid, err)
 	return res, err
 }

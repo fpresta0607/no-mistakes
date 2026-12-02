@@ -138,6 +138,12 @@ func (a *grokAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) 
 			retErr = fmt.Errorf("grok exited: %w: %s", waitErr, detail)
 		}
 		emitAgentExited(opts, "grok", pid, retErr)
+		if errors.Is(waitErr, ErrCompletionUnverified) {
+			if finished, finishErr := finalizeGrokResult(result, opts.JSONSchema); finishErr == nil {
+				finished.Resumed = resumeID != ""
+				return finished, retErr
+			}
+		}
 		if result != nil {
 			return resultFromUsage(result.Usage), retErr
 		}
