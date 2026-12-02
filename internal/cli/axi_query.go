@@ -15,6 +15,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 	"github.com/spf13/cobra"
 )
@@ -308,6 +309,14 @@ func runAxiLogs(cmd *cobra.Command, step, runID string, full bool) error {
 			recorded, bounded = recordedFindingsFields(*s.FindingsJSON, full)
 			fields = append(fields, recorded...)
 			break
+		}
+	}
+	if types.StepName(step) == types.StepReview {
+		followUps, err := pipeline.RunReviewFollowUps(env.d, run.ID)
+		if err != nil {
+			fields = append(fields, toon.Field{Key: "follow_ups_error", Value: fmt.Sprintf("recorded follow-ups could not be read: %v", err)})
+		} else if len(followUps) > 0 {
+			fields = append(fields, toon.Field{Key: "follow_ups", Value: findingRows(followUps)})
 		}
 	}
 	selectedRunID := ""

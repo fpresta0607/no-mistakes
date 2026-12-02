@@ -116,6 +116,12 @@ func buildRovodevServeArgs(extraArgs []string, port int) []string {
 	return args
 }
 
+// ReleaseIdle stops the managed server between turns. The next turn starts
+// a new one, as after a refused connection.
+func (a *rovodevAgent) ReleaseIdle() {
+	_ = a.Close()
+}
+
 func (a *rovodevAgent) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()

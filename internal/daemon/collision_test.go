@@ -193,7 +193,7 @@ func TestReconcileCollidingDaemons_RefusesWhenHealthyStrayExists(t *testing.T) {
 	p := paths.WithRoot(root) // canonical start uses the real path
 	strayRoot := link         // stray was started via the symlink spelling
 
-	procs := []daemonProcessInfo{{PID: 99999, Root: strayRoot}}
+	procs := []daemonProcessInfo{{PID: selfPID() + 1, Root: strayRoot}}
 	_, restore := stubCollisionVars(t, procs, nil, func(r string) bool { return r == strayRoot }, nil)
 	defer restore()
 
@@ -211,7 +211,7 @@ func TestReconcileCollidingDaemons_RefusesUnresponsiveStrayWithoutMutation(t *te
 	if err := os.WriteFile(p.Socket(), []byte("retain endpoint"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	procs := []daemonProcessInfo{{PID: 8888, Root: p.Root()}}
+	procs := []daemonProcessInfo{{PID: selfPID() + 1, Root: p.Root()}}
 	killed, restore := stubCollisionVars(t, procs, nil, func(string) bool { return false }, nil)
 	defer restore()
 	oldRunning := daemonProcessRunning

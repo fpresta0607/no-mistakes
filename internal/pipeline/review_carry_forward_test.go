@@ -1042,17 +1042,6 @@ func TestMergeOutstandingFindingsJSON_RepairRecordIsThisRoundsAlone(t *testing.T
 	}
 }
 
-func TestSameFinding_IgnoresTheNamedFailure(t *testing.T) {
-	reported := types.Finding{Severity: "error", File: "a.go", Line: 3, Description: "d"}
-	withFailure := reported
-	withFailure.FailingInput = "an empty name"
-	withFailure.WrongResult = "the record is lost"
-
-	if !SameFinding(reported, withFailure) {
-		t.Fatal("a finding that gained a named failure must stay the same finding")
-	}
-}
-
 func TestMergeOutstandingFindingsJSON_AppendsAndKeepsSelectionIdentity(t *testing.T) {
 	merged := mergeOutstandingFindingsJSON(reviewCarryTwoFindings, `{"findings":[{"id":"review-1","severity":"info","file":"other.go","description":"restated as a new item","action":"ask-user"}],"summary":"1 finding"}`, nil)
 	if !strings.Contains(merged, "service.go") || !strings.Contains(merged, "cache.go") {

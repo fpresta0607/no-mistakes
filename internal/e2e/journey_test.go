@@ -431,7 +431,7 @@ func cleanReviewScenario(t *testing.T) string {
     structured:
       findings:
         - id: "review-warning"
-          severity: warning
+          severity: error
           file: "review-warning.txt"
           line: 1
           description: "potential null pointer"
@@ -1894,8 +1894,8 @@ func assertReviewWarningRun(t *testing.T, h *Harness) {
 	if err != nil {
 		t.Fatalf("parse review warning findings: %v", err)
 	}
-	if len(findings.Items) != 1 || findings.Items[0].Severity != "warning" {
-		t.Fatalf("expected one review warning finding, got %+v", findings.Items)
+	if len(findings.Items) != 1 || findings.Items[0].Severity != "error" {
+		t.Fatalf("expected one review error finding, got %+v", findings.Items)
 	}
 	if findings.Summary != "found 1 issue" {
 		t.Fatalf("review warning summary = %q", findings.Summary)
@@ -2788,11 +2788,13 @@ func assertReviewStepInfoOnly(t *testing.T, steps []ipc.StepResultInfo) {
 	if err != nil {
 		t.Fatalf("parse review step findings: %v", err)
 	}
-	if len(findings.Items) != 1 {
-		t.Fatalf("expected one informational review finding, got %+v", findings.Items)
+	// Only an error blocks Review, so the informational finding is recorded as
+	// a follow-up and never joins the blocking items.
+	if len(findings.Items) != 0 {
+		t.Fatalf("expected no blocking review finding, got %+v", findings.Items)
 	}
-	if findings.Items[0].Severity != "info" {
-		t.Fatalf("expected informational review finding to be non-blocking, got severity %q", findings.Items[0].Severity)
+	if len(findings.FollowUps) != 1 || findings.FollowUps[0].Severity != "info" {
+		t.Fatalf("expected the informational review finding as one follow-up, got %+v", findings.FollowUps)
 	}
 	if findings.RiskLevel != "low" {
 		t.Fatalf("expected low review risk, got %q", findings.RiskLevel)

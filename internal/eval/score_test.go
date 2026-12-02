@@ -267,3 +267,16 @@ func TestEvaluationSummaryPrecisionBoundsTreatPendingAsWorstCase(t *testing.T) {
 		t.Fatalf("precision_lower = %v, want 0.5 (pending treated as FP)", got)
 	}
 }
+
+// The review step records a finding below error severity as a follow-up, not
+// a blocking item, and a candidate that raised it still found it (issue #517).
+func TestScoreCandidateMatchesAFindingRecordedAsAFollowUp(t *testing.T) {
+	labels := Labels{Findings: []FindingGold{{ID: "gold", Kind: GoldTruePositive, File: "main.go", Line: 7, Description: "drops an HTTP error"}}}
+	candidate := `{"findings":[],"follow_ups":[{"id":"gold","severity":"warning","file":"main.go","line":7,"description":"drops an HTTP error"}]}`
+
+	score := ScoreCandidate(labels, candidate)
+
+	if score.TruePositive != 1 || score.FalseNegative != 0 || score.Pending != 0 {
+		t.Fatalf("score = %#v, want the follow-up matched as a true positive", score)
+	}
+}

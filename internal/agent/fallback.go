@@ -255,6 +255,12 @@ func (a *fallbackAgent) candidateIdentity(index int) string {
 	return name
 }
 
+func (a *fallbackAgent) ReleaseIdle() {
+	for _, current := range a.agents {
+		ReleaseIdle(current)
+	}
+}
+
 func (a *fallbackAgent) Close() error {
 	var errs []string
 	for _, ag := range a.agents {

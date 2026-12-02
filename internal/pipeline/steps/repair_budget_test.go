@@ -25,7 +25,7 @@ import (
 const (
 	repairCutFindingOutput = `{"findings":[{"id":"f-1","severity":"error","file":"feature.txt","line":1,"description":"bug","action":"auto-fix"}],"summary":"1 issue","risk_level":"medium","risk_rationale":"r","risk_scope":"source-or-external","reviewed_paths":["feature.txt","feature2.txt"]}`
 	repairCutCleanOutput   = `{"findings":[],"summary":"clean","risk_level":"low","risk_rationale":"clean","risk_scope":"source-or-external","reviewed_paths":["feature.txt","feature2.txt","helper.txt"]}`
-	repairCutAskOutput     = `{"findings":[{"id":"f-2","severity":"warning","file":"helper.txt","line":1,"description":"a person's call","action":"ask-user"}],"summary":"1 issue","risk_level":"low","risk_rationale":"r","risk_scope":"source-or-external","reviewed_paths":["feature.txt","feature2.txt","helper.txt"]}`
+	repairCutAskOutput     = `{"findings":[{"id":"f-2","severity":"error","file":"helper.txt","line":1,"description":"a person's call","action":"ask-user"}],"summary":"1 issue","risk_level":"low","risk_rationale":"r","risk_scope":"source-or-external","reviewed_paths":["feature.txt","feature2.txt","helper.txt"]}`
 
 	// The streaming repair's budgets. The first chunk lands after
 	// repairCutFirstChunkDelay, past the cap's margin over the stall budget,

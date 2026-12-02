@@ -148,6 +148,12 @@ func (a *reviewAgents) Run(ctx context.Context, opts RunOpts) (*Result, error) {
 	return result, err
 }
 
+func (a *reviewAgents) ReleaseIdle() {
+	for _, current := range a.all() {
+		ReleaseIdle(current)
+	}
+}
+
 func (a *reviewAgents) Close() error {
 	var errs []error
 	for _, current := range a.all() {

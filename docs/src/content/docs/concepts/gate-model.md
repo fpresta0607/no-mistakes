@@ -122,11 +122,16 @@ If survival cannot be proven, the whole private-only range is reported as at
 risk.
 
 **Recovery-anchor preservation credit (issue #1233):** a private-only commit
-that a `refs/no-mistakes/recover/<run>` or
+that a `refs/no-mistakes/recover/<run>`,
+`refs/no-mistakes/recover-submitted/<run>` or
 `refs/no-mistakes/recover-rewritten/<run>/<generation>` anchor reaches is
 *preserved*, so it is re-derived out of the at-risk set. Those anchors are the
 tool's own sanctioned preservation record - terminalization pins every verified
-unpublished head under `recover/` before the managed worktree can be removed;
+unpublished head under `recover/` before the managed worktree can be removed,
+and when that head no longer descends from the run's submitted head (a Rebase
+moved it onto a newer base) it pins the submitted head under
+`recover-submitted/` too, because the private mirror still holds that
+pre-rebase head and nothing else reaches it (issue #475);
 rewritten-remote recovery pins each superseded push under `recover-rewritten/`
 in the invoking worktree or gate. Reconciliation consults both locations for
 rewritten recovery anchors, staging their verified objects in the gate without

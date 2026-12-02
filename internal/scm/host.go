@@ -508,6 +508,12 @@ type PRBaseBranchReader interface {
 	GetPRBaseBranch(ctx context.Context, pr *PR) (string, error)
 }
 
+// IssueCreator is implemented by providers that can file an issue in the
+// repository. The PR step files the run's one follow-up issue with it.
+type IssueCreator interface {
+	CreateIssue(ctx context.Context, title, body string) (string, error)
+}
+
 // PRBaseRetargeter is implemented by providers that can change an existing
 // PR's target branch. The PR step uses it when a per-run --base-branch override
 // disagrees with the live forge base of an already-open PR. A host that does

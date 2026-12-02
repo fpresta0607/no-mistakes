@@ -30,7 +30,7 @@ func configurableFixCommitScenario(t *testing.T, fixSummary string) string {
     structured:
       findings:
         - id: "configurable-fix-1"
-          severity: warning
+          severity: error
           file: "feature.txt"
           line: 1
           description: "unsafe value needs validation"

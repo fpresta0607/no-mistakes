@@ -554,6 +554,11 @@ func (s *CIStep) Execute(sctx *pipeline.StepContext) (outcome *pipeline.StepOutc
 		return err
 	}
 	waitForPoll := func() (bool, error) {
+		// Any repair this round made ran before monitoring started, so from
+		// here the step only waits on the forge's checks and runs no agent.
+		if sctx.YieldExecutionSlot != nil {
+			sctx.YieldExecutionSlot()
+		}
 		interval := s.pollIntervalOverride
 		if interval == 0 {
 			interval = pollInterval(now().Sub(started))

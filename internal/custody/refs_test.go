@@ -75,6 +75,58 @@ func TestPreserveRecoveryAnchorRejectsDanglingSymbolicRefWithoutCreatingTarget(t
 	}
 }
 
+// A submitted head the pipeline head rewrote (a Rebase onto a newer base) is
+// anchored, while one the pipeline head still contains is already reachable
+// from RecoveryRef and gets no second anchor (issue #475).
+func TestPreserveRewrittenSubmittedHeadAnchorsOnlyARewrittenSubmittedHead(t *testing.T) {
+	for _, test := range []struct {
+		name, submitted, head, wantAnchor string
+	}{
+		{name: "rewritten", submitted: "base", head: "rewritten", wantAnchor: "base"},
+		{name: "pipeline head descends from it", submitted: "base", head: "descendant"},
+		{name: "pipeline head is it", submitted: "base", head: "base"},
+		{name: "no submitted head", head: "rewritten"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repo, base := recoveryTestRepo(t)
+			gitRun(t, repo, "commit", "--allow-empty", "-m", "descendant")
+			descendant := gitOutput(t, repo, "rev-parse", "HEAD")
+			gitRun(t, repo, "checkout", "-q", "--orphan", "rewritten")
+			gitRun(t, repo, "commit", "--allow-empty", "-m", "rewritten")
+			commits := map[string]string{"base": base, "descendant": descendant, "rewritten": gitOutput(t, repo, "rev-parse", "HEAD")}
+
+			err := PreserveRewrittenSubmittedHead(context.Background(), repo, "run-1", commits[test.submitted], commits[test.head])
+
+			if err != nil {
+				t.Fatalf("preserve rewritten submitted head: %v", err)
+			}
+			cmd := exec.Command("git", "rev-parse", "--verify", "--quiet", RecoverySubmittedRef("run-1"))
+			cmd.Dir = repo
+			out, _ := cmd.Output()
+			if got := strings.TrimSpace(string(out)); got != commits[test.wantAnchor] {
+				t.Fatalf("submitted anchor = %q, want %q", got, commits[test.wantAnchor])
+			}
+		})
+	}
+}
+
+func TestPreserveRewrittenSubmittedHeadRejectsConflictingAnchorWithoutOverwriting(t *testing.T) {
+	repo, base := recoveryTestRepo(t)
+	gitRun(t, repo, "checkout", "-q", "--orphan", "rewritten")
+	gitRun(t, repo, "commit", "--allow-empty", "-m", "rewritten")
+	rewritten := gitOutput(t, repo, "rev-parse", "HEAD")
+	gitRun(t, repo, "update-ref", RecoverySubmittedRef("run-1"), rewritten)
+
+	err := PreserveRewrittenSubmittedHead(context.Background(), repo, "run-1", base, rewritten)
+
+	if err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("conflicting submitted anchor error = %v", err)
+	}
+	if got := gitOutput(t, repo, "rev-parse", RecoverySubmittedRef("run-1")); got != rewritten {
+		t.Fatalf("conflicting submitted anchor overwritten: got %s, want %s", got, rewritten)
+	}
+}
+
 func TestPreserveRecoveryAnchorRejectsMatchingSymbolicRef(t *testing.T) {
 	repo, head := recoveryTestRepo(t)
 	ref := RecoveryGateRef("run-1")

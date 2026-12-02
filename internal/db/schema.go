@@ -335,6 +335,15 @@ CREATE TABLE IF NOT EXISTS run_retries (
     checkpoint_head_sha TEXT NOT NULL,
     created_at          INTEGER NOT NULL
 );
+
+-- The one follow-up issue a run files for its review findings below error
+-- severity. The row is the claim, written before the issue is created, so a
+-- run files at most one; url is set once the forge returns it.
+CREATE TABLE IF NOT EXISTS run_follow_up_issues (
+    run_id     TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    url        TEXT,
+    created_at INTEGER NOT NULL
+);
 `
 
 // migrationStatements hold additive schema changes applied to databases that

@@ -66,6 +66,16 @@ func TestReviewStep_ContinuationDoesNotRepeatTheSourceRoundsFollowUps(t *testing
 	testRetainedCoverageCase(t, false, "record:follow-ups")
 }
 
+// A continuation's completion turn is held to the same severity rule as any
+// review turn: its warning is a follow-up on the continuation's record and the
+// run goes on (issue #517). A continuation starts only from a gate with no
+// findings, so no finding awaits verification there and the source round's
+// closed list, which the continuation does not repeat, cannot hold it back.
+func TestReviewStep_ContinuationRecordsACompletionWarningAsAFollowUp(t *testing.T) {
+	t.Parallel()
+	testRetainedCoverageCase(t, false, "new warning")
+}
+
 func TestReviewStep_ContinuationCannotCertifySourceChangedDuringItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"head changed during turn", "dirty during turn"} {
@@ -124,6 +134,8 @@ func testRetainedCoverageCase(t *testing.T, recovered bool, mode string) {
 				output = coverageFindingJSON([]string{"not-a-changed-file.txt"})
 			case "new finding":
 				output = `{"findings":[{"id":"new-defect","file":"feature3.txt","line":1,"severity":"error","description":"new substantive defect","action":"ask-user"}],"reviewed_paths":["feature3.txt"],"risk_level":"high","risk_rationale":"new substantive defect","risk_scope":"source-or-external"}`
+			case "new warning":
+				output = `{"findings":[{"id":"new-note","file":"feature3.txt","line":1,"severity":"warning","description":"a design note on the third file","action":"ask-user"}],"reviewed_paths":["feature3.txt"],"risk_level":"low","risk_rationale":"a design note","risk_scope":"source-or-external"}`
 			case "new question":
 				if err := appendAgentQuestionLine(conversationDir, `{"id":"q-continuation","kind":"question","question":"Is feature3.txt's fallback intended?","options":["yes","no"],"weight":"major","file":"feature3.txt","line":1}`); err != nil {
 					return nil, err
@@ -335,7 +347,7 @@ func testRetainedCoverageCase(t *testing.T, recovered bool, mode string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		isCompletingMode := mode == "complete" || mode == "record:follow-ups"
+		isCompletingMode := mode == "complete" || mode == "record:follow-ups" || mode == "new warning"
 		if !isCompletingMode && len(steps) == 2 && steps[0].Status == types.StepStatusAwaitingApproval {
 			rounds, readErr := sctx.DB.GetRoundsByStep(binding.StepResultID)
 			if readErr != nil {
@@ -390,8 +402,16 @@ func testRetainedCoverageCase(t *testing.T, recovered bool, mode string) {
 			if err != nil || findings.ReviewCoverageScope == nil || findings.ReviewCoverageScope.SourceRoundID != binding.RoundID {
 				t.Fatalf("continued coverage is not bound to its stored source round: %+v %v", findings.ReviewCoverageScope, err)
 			}
-			if len(findings.FollowUps) != 0 || len(findings.ClosedFindings) != 0 {
-				t.Fatalf("continued round repeated its source round's record: follow-ups=%+v closed=%v", findings.FollowUps, findings.ClosedFindings)
+			wantFollowUps := ""
+			if mode == "new warning" {
+				wantFollowUps = "a design note on the third file"
+			}
+			var followUps []string
+			for _, followUp := range findings.FollowUps {
+				followUps = append(followUps, followUp.Description)
+			}
+			if strings.Join(followUps, "|") != wantFollowUps || len(findings.Items) != 0 || len(findings.ClosedFindings) != 0 {
+				t.Fatalf("continued round's record = items %+v, follow-ups %v, closed %v, want follow-ups %q and nothing repeated from its source round", findings.Items, followUps, findings.ClosedFindings, wantFollowUps)
 			}
 			checkEvidence()
 			return

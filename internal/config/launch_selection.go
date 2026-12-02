@@ -15,16 +15,19 @@ import (
 // agent_config model or effort the global and trusted repository
 // configuration name. A reviewer or fixer chain equal to the primary leaves
 // that role on the primary chain; one that differs pins review_agents for that
-// role, the reviewer's later profiles as its fallback. Fresh slices and maps
+// role, the reviewer's later profiles as its fallback. A recheck chain, when
+// named, pins review_agents.reviewer_after_round, so every review round after
+// the first runs on it, and with none named every round runs on the reviewer
+// chain. Fresh slices and maps
 // keep that configuration, and every concurrent run, as they were. Raw
 // agent_args_override flags stay the operator's, so the launch proof that
 // follows still refuses a flag that selects something else, and a Codex
 // service tier is proved from those flags, never set here.
-func (c *Config) ApplyLaunchSelection(primary, reviewer, fixer []agentcfg.Selection) error {
+func (c *Config) ApplyLaunchSelection(primary, reviewer, fixer, recheck []agentcfg.Selection) error {
 	if len(primary) == 0 {
 		return fmt.Errorf("launch selection names no agent")
 	}
-	reviewAgents := make(map[string]ReviewAgent, 2)
+	reviewAgents := make(map[string]ReviewAgent, 3)
 	if !slices.Equal(reviewer, primary) {
 		pinned, err := launchSelectionReviewAgent(reviewer)
 		if err != nil {
@@ -41,6 +44,13 @@ func (c *Config) ApplyLaunchSelection(primary, reviewer, fixer []agentcfg.Select
 			return err
 		}
 		reviewAgents[RoleFixer] = pinned
+	}
+	if len(recheck) > 0 {
+		pinned, err := launchSelectionReviewAgent(recheck)
+		if err != nil {
+			return err
+		}
+		reviewAgents[RoleReviewerAfterRound] = pinned
 	}
 	agents := make([]types.AgentName, 0, len(primary))
 	profiles := maps.Clone(c.AgentConfig)

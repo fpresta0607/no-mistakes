@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -77,13 +78,16 @@ func (a *copilotAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, erro
 
 	detail := copilotErrorDetail(copilotErr, string(stderrBuf))
 	if waitErr != nil {
-		if detail != "" {
-			retErr := fmt.Errorf("copilot exited: %w: %s", waitErr, detail)
-			emitAgentExited(opts, "copilot", pid, retErr)
-			return resultFromUsage(usage), retErr
-		}
 		retErr := fmt.Errorf("copilot exited: %w", waitErr)
+		if detail != "" {
+			retErr = fmt.Errorf("copilot exited: %w: %s", waitErr, detail)
+		}
 		emitAgentExited(opts, "copilot", pid, retErr)
+		if errors.Is(waitErr, ErrCompletionUnverified) && copilotErr == "" && exitCode == 0 {
+			if res, finishErr := finalizeCopilotResult(messages, opts.JSONSchema, usage); finishErr == nil {
+				return res, retErr
+			}
+		}
 		return resultFromUsage(usage), retErr
 	}
 	if exitCode != 0 {

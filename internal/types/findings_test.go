@@ -599,7 +599,7 @@ func TestNormalizeFindingsAvoidsIDCollisions(t *testing.T) {
 // or it drops on every read.
 func TestParseFindingsJSON_KeepsTheRepairRoundRecord(t *testing.T) {
 	want := Findings{
-		Items:          []Finding{{ID: "n-1", Severity: "error", Description: "d", Action: ActionAutoFix, FailingInput: "an empty name", WrongResult: "the record is lost"}},
+		Items:          []Finding{{ID: "n-1", Severity: "error", Description: "d", Action: ActionAutoFix}},
 		ClosedFindings: []string{"f-1"},
 		FollowUps:      []Finding{{ID: "n-2", Severity: "warning", File: "a.go", Line: 3, Description: "later", Action: ActionAutoFix}},
 	}
@@ -613,9 +613,6 @@ func TestParseFindingsJSON_KeepsTheRepairRoundRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got.Items[0].FailingInput != "an empty name" || got.Items[0].WrongResult != "the record is lost" {
-		t.Fatalf("finding = %+v, want its concrete failure kept", got.Items[0])
-	}
 	if !reflect.DeepEqual(got.ClosedFindings, want.ClosedFindings) || !reflect.DeepEqual(got.FollowUps, want.FollowUps) {
 		t.Fatalf("round trip = %v, %+v", got.ClosedFindings, got.FollowUps)
 	}

@@ -186,6 +186,21 @@ func (l *sideLanes) stop() map[types.StepName]*sideLane {
 	return stopped
 }
 
+// Running returns the done channel of a lane still running, or nil when
+// none runs.
+func (l *sideLanes) Running() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, lane := range l.lanes {
+		select {
+		case <-lane.done:
+		default:
+			return lane.done
+		}
+	}
+	return nil
+}
+
 // close stops every lane no step claimed. It runs when the run's execution
 // ends, so a lane never outlives its run.
 func (l *sideLanes) close() { l.stop() }

@@ -53,7 +53,7 @@ func driverInstructionsScenario(t *testing.T) string {
     structured:
       findings:
         - id: r1
-          severity: warning
+          severity: error
           file: feature.txt
           line: 1
           description: the flag ships enabled for existing installations

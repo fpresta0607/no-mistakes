@@ -70,7 +70,13 @@ type RunManager struct {
 	// runQueue holds submissions waiting for setup or an execution slot under
 	// the max_concurrent_runs cap, in submission order. Guarded by mu; see
 	// run_queue.go.
-	runQueue          []queuedRun
+	runQueue []queuedRun
+	// idleRuns holds started runs that gave up their execution slot while
+	// they wait on a decision or on the forge's checks, and returning those
+	// of them waiting to take one back, in arrival order. Guarded by mu; see
+	// run_queue.go.
+	idleRuns          map[string]bool
+	returning         []returningRun
 	nextAdmission     uint64
 	maxConcurrentRuns int
 	wg                sync.WaitGroup // tracks background run goroutines
@@ -155,6 +161,7 @@ func NewRunManager(database *db.DB, p *paths.Paths, stepFactory StepFactory) *Ru
 		handoffRequests: make(map[string]*handoffRequest),
 		ciMonitorActive: make(map[string]bool),
 		ciWakes:         make(map[string]chan struct{}),
+		idleRuns:        make(map[string]bool),
 		db:              database,
 		refreshPR:       steps.RefreshPublishedPR,
 		paths:           p,
@@ -657,6 +664,7 @@ func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 	executor.SetCIObservationTransition(m.transitionCIObservation)
 	executor.SetCIMonitorLifecycle(m.transitionCIMonitorLifecycle)
 	executor.SetCIWake(m.ciWake)
+	executor.SetExecutionSlot(m)
 	executor.SetHandoffPending(m.handoffPending)
 	executor.SetGateClaimGuard(m.gateClaimGuard)
 	executor.SetOnPRMerged(func(_ context.Context, runID string) {
@@ -716,6 +724,8 @@ func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 				delete(m.dones, plan.run.ID)
 				m.resolveHandoffRequestLocked(plan.run.ID, errors.New("run ended before handoff"))
 				delete(m.ciWakes, plan.run.ID)
+				delete(m.idleRuns, plan.run.ID)
+				m.leaveReturningLocked(plan.run.ID)
 				delete(m.ciMonitorActive, plan.run.ID)
 				m.mu.Unlock()
 				// A freed slot starts the next queued run, if any.
@@ -2458,6 +2468,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	executor.SetCIObservationTransition(m.transitionCIObservation)
 	executor.SetCIMonitorLifecycle(m.transitionCIMonitorLifecycle)
 	executor.SetCIWake(m.ciWake)
+	executor.SetExecutionSlot(m)
 	executor.SetHandoffPending(m.handoffPending)
 	executor.SetGateClaimGuard(m.gateClaimGuard)
 	executor.SetForgeContext(forgeCtx)
@@ -2535,6 +2546,8 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 				delete(m.dones, run.ID)
 				m.resolveHandoffRequestLocked(run.ID, errors.New("run ended before handoff"))
 				delete(m.ciWakes, run.ID)
+				delete(m.idleRuns, run.ID)
+				m.leaveReturningLocked(run.ID)
 				delete(m.ciMonitorActive, run.ID)
 				m.mu.Unlock()
 				// A freed slot starts the next queued run, if any.

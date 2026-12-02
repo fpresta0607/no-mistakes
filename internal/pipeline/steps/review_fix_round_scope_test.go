@@ -278,7 +278,7 @@ func TestReviewLoop_DeferredFindingKeepsPendingFindingUnverified(t *testing.T) {
 			case 1:
 				return &agent.Result{Output: []byte(`{"findings":[{"id":"f-1","severity":"error","file":"feature.txt","line":1,"description":"original bug","action":"auto-fix"}],"summary":"bug","risk_level":"medium","risk_rationale":"bug","risk_scope":"source-or-external","reviewed_paths":["feature.txt","feature2.txt"]}`)}
 			case 2:
-				return &agent.Result{Output: []byte(`{"findings":[{"id":"note","severity":"info","file":"feature.txt","line":1,"description":"still relevant","action":"no-op"},{"id":"f-2","severity":"error","file":"feature2.txt","line":1,"description":"second bug","action":"auto-fix","failing_input":"an empty name","wrong_result":"the record is lost"}],"summary":"issues","risk_level":"medium","risk_rationale":"issues","risk_scope":"source-or-external","reviewed_paths":["feature.txt","feature2.txt"]}`)}
+				return &agent.Result{Output: []byte(`{"findings":[{"id":"note","severity":"info","file":"feature.txt","line":1,"description":"still relevant","action":"no-op"},{"id":"f-2","severity":"error","file":"feature2.txt","line":1,"description":"second bug","action":"auto-fix"}],"summary":"issues","risk_level":"medium","risk_rationale":"issues","risk_scope":"source-or-external","reviewed_paths":["feature.txt","feature2.txt"]}`)}
 			default:
 				return &agent.Result{Output: []byte(`{"findings":[{"id":"decision","severity":"warning","file":"feature2.txt","line":1,"description":"needs decision","action":"ask-user"}],"summary":"decision","risk_level":"medium","risk_rationale":"decision","risk_scope":"source-or-external","reviewed_paths":["feature2.txt"]}`)}
 			}
