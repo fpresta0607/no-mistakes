@@ -3,8 +3,11 @@ package steps
 import (
 	"database/sql"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/kunchenguid/no-mistakes/internal/ipc"
 )
 
 // setHandbackRerunScenario parks the fixture's CI finding, in the step and in
@@ -37,23 +40,23 @@ func setHandbackRerunScenario(t *testing.T, fixture *ordinaryCIHandbackFixture, 
 
 func TestCIHandbackOrdinaryMatchesFindingToItsLatestAttempt(t *testing.T) {
 	tests := []struct {
-		name       string
-		recordedID string
-		checks     string
-		wantLog    string
-		wantErr    string
+		name        string
+		recordedID  string
+		checks      string
+		wantMatched []ipc.CIHandbackMatchedCheck
+		wantErr     string
 	}{
 		{
-			name:       "no rerun keeps the recorded attempt",
-			recordedID: "github-check-run:101",
-			checks:     `[{"id":101,"name":"tests","state":"FAILURE","bucket":"fail"}]`,
-			wantLog:    "CI handback matched finding tests to attempt github-check-run:101",
+			name:        "no rerun keeps the recorded attempt",
+			recordedID:  "github-check-run:101",
+			checks:      `[{"id":101,"name":"tests","state":"FAILURE","bucket":"fail"}]`,
+			wantMatched: []ipc.CIHandbackMatchedCheck{{Check: "tests", Attempt: "github-check-run:101"}},
 		},
 		{
-			name:       "rerun that failed again matches the latest attempt",
-			recordedID: "github-check-run:101",
-			checks:     `[{"id":202,"name":"tests","state":"FAILURE","bucket":"fail"}]`,
-			wantLog:    "CI handback matched finding tests to its latest attempt github-check-run:202 (recorded github-check-run:101)",
+			name:        "rerun that failed again matches the latest attempt",
+			recordedID:  "github-check-run:101",
+			checks:      `[{"id":202,"name":"tests","state":"FAILURE","bucket":"fail"}]`,
+			wantMatched: []ipc.CIHandbackMatchedCheck{{Check: "tests", Attempt: "github-check-run:202", RecordedAttempt: "github-check-run:101"}},
 		},
 		{
 			name:       "rerun that passed is not failing",
@@ -80,6 +83,11 @@ func TestCIHandbackOrdinaryMatchesFindingToItsLatestAttempt(t *testing.T) {
 			wantErr:    "requires a genuine structured failed check for tests: the head reports no check of that name",
 		},
 		{
+			name:        "finding without a recorded attempt matches its failing check by name",
+			checks:      `[{"id":202,"name":"tests","state":"FAILURE","bucket":"fail"}]`,
+			wantMatched: []ipc.CIHandbackMatchedCheck{{Check: "tests", Attempt: "github-check-run:202"}},
+		},
+		{
 			name:    "finding without a recorded attempt keeps the name rule",
 			checks:  `[{"id":202,"name":"tests","state":"SUCCESS","bucket":"pass"}]`,
 			wantErr: "requires a genuine structured failed check for tests: no failing check of that name on the head",
@@ -89,8 +97,13 @@ func TestCIHandbackOrdinaryMatchesFindingToItsLatestAttempt(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newOrdinaryCIHandbackFixture(t)
 			setHandbackRerunScenario(t, fixture, test.recordedID, test.checks)
-			var logs []string
-			fixture.context.Log = func(line string) { logs = append(logs, line) }
+			// The executor's log writer stamps the CI step row, which a handback
+			// must leave untouched for its own snapshot checks.
+			fixture.context.Log = func(line string) {
+				if err := fixture.context.DB.TouchStepActivity(fixture.context.StepResultID, "log: "+line); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			result, err := (&CIStep{}).HandbackCI(fixture.context, fixture.request)
 
@@ -98,19 +111,20 @@ func TestCIHandbackOrdinaryMatchesFindingToItsLatestAttempt(t *testing.T) {
 				if err == nil || !strings.HasPrefix(err.Error(), "ordinary CI handback "+test.wantErr) {
 					t.Fatalf("handback error = %v, want %q", err, test.wantErr)
 				}
-				if len(logs) != 0 {
-					t.Fatalf("refused handback logged a match: %q", logs)
-				}
 				return
 			}
 			if err != nil || result.ReleasedHead != fixture.context.Run.HeadSHA {
 				t.Fatalf("handback = %#v, %v", result, err)
 			}
-			if len(logs) != 1 || logs[0] != test.wantLog {
-				t.Fatalf("step log = %q, want %q", logs, test.wantLog)
+			if !reflect.DeepEqual(result.MatchedChecks, test.wantMatched) {
+				t.Fatalf("matched checks = %#v, want %#v", result.MatchedChecks, test.wantMatched)
 			}
 			receipt, err := fixture.context.DB.LatestCIHandback(fixture.context.Run.ID)
-			if err != nil || receipt == nil || receipt.Source == nil || !strings.Contains(receipt.Source.Findings, `"check_id":"`+test.recordedID+`"`) {
+			keepsRecordedID := receipt != nil && receipt.Source != nil && strings.Contains(receipt.Source.Findings, `"check_id":"`+test.recordedID+`"`)
+			if test.recordedID == "" {
+				keepsRecordedID = receipt != nil && receipt.Source != nil && !strings.Contains(receipt.Source.Findings, `"check_id"`)
+			}
+			if err != nil || !keepsRecordedID {
 				t.Fatalf("receipt must keep the findings as parked: %#v, %v", receipt, err)
 			}
 		})

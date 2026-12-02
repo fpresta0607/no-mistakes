@@ -138,6 +138,18 @@ type CIHandbackResult struct {
 	ReceiptID    string            `json:"receipt_id"`
 	RoundID      string            `json:"round_id"`
 	Binding      CIHandbackBinding `json:"binding"`
+	// MatchedChecks names, for each finding an ordinary release accepted, the
+	// attempt it matched.
+	MatchedChecks []CIHandbackMatchedCheck `json:"matched_checks,omitempty"`
+}
+
+// CIHandbackMatchedCheck is the failing check attempt one CI finding matched.
+// RecordedAttempt is set only when the finding recorded a different attempt,
+// which a rerun of the failed jobs replaced.
+type CIHandbackMatchedCheck struct {
+	Check           string `json:"check"`
+	Attempt         string `json:"attempt"`
+	RecordedAttempt string `json:"recorded_attempt,omitempty"`
 }
 
 // StepHandbackParams releases a parked Test or Lint failure to its contributor,

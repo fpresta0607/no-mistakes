@@ -836,7 +836,7 @@ By default, an ordinary handback requires genuine provider-structured failed che
 A finding names the provider job it came from, and a rerun of the failed jobs replaces that job with a new attempt under a new id.
 When the recorded attempt is no longer on the head, the finding matches the latest attempt only if exactly one non-review-bot check carries its name and that check still fails.
 A latest attempt that passed, was skipped or is pending, several same-name checks, and a recorded attempt that is still on the head but no longer fails all refuse.
-The daemon logs the attempt each finding matched, and the recorded one when they differ.
+The release output's `matched_checks` names the attempt each finding matched, and the recorded one when they differ.
 When Document committed after Test, explicitly use `axi handback --revalidate-publication` instead.
 That route requires completed steps and durable phase rounds numbered consecutively from 1, with verified reviewed, tested and published ancestry.
 If native Rebase rewrote the submitted commits, the completed Rebase record and the head recorded in Review round 1 must prove an exact, conflict-free replay of the preserved submitted source before that ancestry chain begins.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"time"
@@ -222,6 +223,7 @@ func (s *CIStep) HandbackCI(sctx *pipeline.StepContext, request ipc.CIHandbackPa
 			return nil, fmt.Errorf("live PR no longer reports the parked merge conflict")
 		}
 	}
+	var matchedChecks []ipc.CIHandbackMatchedCheck
 	if isOrdinary && !request.Resume && (receipt == nil || receipt.AcceptedHead != nil) {
 		bots := scm.ReviewBotsFor(requiredReviews(sctx))
 		for _, check := range checks {
@@ -234,17 +236,18 @@ func (s *CIStep) HandbackCI(sctx *pipeline.StepContext, request ipc.CIHandbackPa
 			if err != nil {
 				return nil, err
 			}
-			if sctx.Log != nil {
-				attempt := matched.ProviderID
-				if attempt == "" {
-					attempt = "(no provider id)"
-				}
-				if finding.CheckID != "" && finding.CheckID != matched.ProviderID {
-					sctx.Log(fmt.Sprintf("CI handback matched finding %s to its latest attempt %s (recorded %s)", finding.Check, attempt, finding.CheckID))
-				} else {
-					sctx.Log(fmt.Sprintf("CI handback matched finding %s to attempt %s", finding.Check, attempt))
-				}
+			// A handback never writes the step row, so the match is reported
+			// through the result and the daemon log, never sctx.Log.
+			attempt := matched.ProviderID
+			if attempt == "" {
+				attempt = "(no provider id)"
 			}
+			matchedCheck := ipc.CIHandbackMatchedCheck{Check: finding.Check, Attempt: attempt}
+			if finding.CheckID != "" && finding.CheckID != matched.ProviderID {
+				matchedCheck.RecordedAttempt = finding.CheckID
+			}
+			matchedChecks = append(matchedChecks, matchedCheck)
+			slog.Info("ci handback: matched finding to check attempt", "run_id", run.ID, "check", matchedCheck.Check, "attempt", matchedCheck.Attempt, "recorded_attempt", matchedCheck.RecordedAttempt)
 		}
 	}
 	baseRef := "refs/heads/" + pr.BaseBranch
@@ -297,7 +300,7 @@ func (s *CIStep) HandbackCI(sctx *pipeline.StepContext, request ipc.CIHandbackPa
 		callerHead = receipt.Source.CallerHead
 	}
 	result := &ipc.CIHandbackResult{RunID: run.ID, PRURL: pr.URL, ReleasedHead: receipt.ReleasedHead, RoundID: receipt.RoundID,
-		Binding: ipc.CIHandbackBinding{RepoID: repo.ID, RunID: run.ID, Branch: run.Branch, CallerDir: receipt.CallerDir, CallerHead: callerHead, CurrentHead: receipt.ReleasedHead, PublishedHead: receipt.ReleasedHead, PushGeneration: receipt.PushGeneration}}
+		Binding: ipc.CIHandbackBinding{RepoID: repo.ID, RunID: run.ID, Branch: run.Branch, CallerDir: receipt.CallerDir, CallerHead: callerHead, CurrentHead: receipt.ReleasedHead, PublishedHead: receipt.ReleasedHead, PushGeneration: receipt.PushGeneration}, MatchedChecks: matchedChecks}
 	if request.Resume {
 		if request.HeadSHA == receipt.ReleasedHead {
 			return nil, fmt.Errorf("follow-up head must include a committed correction preserving the released source")
