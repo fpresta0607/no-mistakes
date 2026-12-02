@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -242,6 +243,131 @@ func TestPRStep_ForgeOutageAfterPushParksAndFixCreatesThePRAndReachesCI(t *testi
 		if (step.StepName == types.StepPR || step.StepName == types.StepCI) && step.Status != types.StepStatusCompleted {
 			t.Fatalf("step %s is %s, want completed", step.StepName, step.Status)
 		}
+	}
+}
+
+// fixRoundEnvStep runs its step with env, and with fixEnv on a fix round.
+type fixRoundEnvStep struct {
+	step   pipeline.Step
+	env    []string
+	fixEnv []string
+}
+
+func (s fixRoundEnvStep) Name() types.StepName { return s.step.Name() }
+func (s fixRoundEnvStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
+	sctx.Env = s.env
+	if sctx.Fixing {
+		sctx.Env = s.fixEnv
+	}
+	return s.step.Execute(sctx)
+}
+
+// A fix sent while the forge still fails must park again. During an outage gh
+// prints the same invalid-token entry from its auth status as for a bad login,
+// so reading that failure as a missing login would skip the pull request and
+// let the run complete without one (issue #424).
+func TestPRStep_FixWhileTheForgeStillFailsParksAgain(t *testing.T) {
+	t.Parallel()
+	// Arrange
+	database, p, run, repo, dir, _, env := setupCIGateReconcileTest(t)
+	env, countPath := prCreateFailureEnv(t, env, len(testPRCreateRetryDelays)+1, ghGraphQLFailure, false)
+	fixEnv := append(append([]string{}, env...), "FAKE_CLI_AUTH_ERR=The token in default is invalid.")
+	prAwaiting := make(chan struct{}, 1)
+	prFixReview := make(chan struct{}, 1)
+	var mu sync.Mutex
+	var prStatuses []string
+	emit := func(event ipc.Event) {
+		if event.Type != ipc.EventStepCompleted || event.StepName == nil || event.Status == nil || *event.StepName != types.StepPR {
+			return
+		}
+		mu.Lock()
+		prStatuses = append(prStatuses, *event.Status)
+		mu.Unlock()
+		parked := map[string]chan struct{}{
+			string(types.StepStatusAwaitingApproval): prAwaiting,
+			string(types.StepStatusFixReview):        prFixReview,
+		}[*event.Status]
+		if parked == nil {
+			return
+		}
+		select {
+		case parked <- struct{}{}:
+		default:
+		}
+	}
+	exec := pipeline.NewExecutor(database, p, &config.Config{Agent: types.AgentClaude}, &mockAgent{name: "test"}, []pipeline.Step{
+		fixRoundEnvStep{step: &PRStep{createRetryDelays: testPRCreateRetryDelays}, env: env, fixEnv: fixEnv},
+	}, emit)
+	exec.SetGateReconcileTimings(20*time.Millisecond, 5*time.Second)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		done <- exec.Execute(ctx, run, repo, dir)
+	}()
+	t.Cleanup(func() {
+		cancel(pipeline.ErrDaemonShutdown)
+		<-finished
+	})
+
+	// Act
+	select {
+	case <-prAwaiting:
+	case err := <-done:
+		t.Fatalf("PR step did not park: Execute() returned %v", err)
+	}
+	if err := exec.Respond(types.StepPR, types.ActionFix, []string{types.FindingIDPRForgeUnavailable}); err != nil {
+		t.Fatalf("Respond(fix) error = %v", err)
+	}
+	select {
+	case <-prFixReview:
+	case err := <-done:
+		t.Fatalf("PR step did not park again after the fix: Execute() returned %v", err)
+	}
+	steps, err := database.GetStepsByRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parkedStatus types.StepStatus
+	var parkedFindings string
+	for _, step := range steps {
+		if step.StepName == types.StepPR {
+			parkedStatus = step.Status
+			if step.FindingsJSON != nil {
+				parkedFindings = *step.FindingsJSON
+			}
+		}
+	}
+	abortErr := exec.Respond(types.StepPR, types.ActionAbort, nil)
+	<-done
+
+	// Assert
+	if parkedStatus != types.StepStatusFixReview || !pipeline.HasForgeUnavailable(parkedFindings) {
+		t.Fatalf("PR step status=%s findings=%q, want fix_review parked on pr-forge-unavailable", parkedStatus, parkedFindings)
+	}
+	if !strings.Contains(parkedFindings, "still unavailable") {
+		t.Fatalf("parked findings = %q, want the availability check named as the cause", parkedFindings)
+	}
+	if abortErr != nil {
+		t.Fatalf("Respond(abort) error = %v", abortErr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, status := range prStatuses {
+		if status == string(types.StepStatusSkipped) || status == string(types.StepStatusCompleted) {
+			t.Fatalf("PR step statuses = %v, want no skipped or completed step", prStatuses)
+		}
+	}
+	if got, want := readPRCreateCount(t, countPath), len(testPRCreateRetryDelays)+1; got != want {
+		t.Fatalf("gh pr create ran %d times, want %d: the fix round must stop at the availability check", got, want)
+	}
+	persisted, err := database.GetRun(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Status == types.RunCompleted || persisted.PRURL != nil {
+		t.Fatalf("run status=%s PR=%v, want no completed run and no pull request", persisted.Status, deref(persisted.PRURL))
 	}
 }
 

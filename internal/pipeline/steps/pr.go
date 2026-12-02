@@ -171,6 +171,13 @@ func (s *PRStep) publish(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 		if pluginContractBroken(err) {
 			return nil, err
 		}
+		// The PR step parks only on a forge outage, so a fix round here is a
+		// retry of that outage. gh prints the same invalid-token entry during an
+		// outage as for a bad login, so reading the failure as a missing login
+		// would skip the pull request on a run that already parked for it.
+		if sctx.Fixing {
+			return nil, fmt.Errorf("the availability check failed on a retry after a forge outage, so the forge is treated as still unavailable: %w (%w)", err, scm.ErrConnection)
+		}
 		if err := refuseSkipWithClosingIssues(sctx, err.Error()); err != nil {
 			return nil, err
 		}

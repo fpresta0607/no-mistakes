@@ -787,7 +787,7 @@ func gateFieldsForRun(gate stepView, runID string) []toon.Field {
 	if pipeline.HasForgeUnavailable(gate.FindingsJSON) {
 		help = []string{
 			"Approve is rejected: the PR step could not publish the pull request because the forge could not be reached or could not serve the call. The branch head is already pushed and unchanged.",
-			"Once the forge answers again, run `" + respond + " --action fix --findings " + types.FindingIDPRForgeUnavailable + "` to run only the PR step again, with no earlier step repeated, or `no-mistakes axi abort" + runFlag(runID) + "` to stop the run",
+			"Once the forge answers again, run `" + respond + " --action fix --findings " + types.FindingIDPRForgeUnavailable + "` to run only the PR step again, with no earlier step repeated, or `no-mistakes axi abort" + runFlag(runID) + "` to stop the run. A fix sent while the forge still fails parks again here",
 		}
 		skip = "Do not skip this step unless the operator decides the run should end with no pull request"
 	}
