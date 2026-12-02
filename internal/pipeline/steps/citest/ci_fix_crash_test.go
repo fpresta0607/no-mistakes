@@ -54,10 +54,10 @@ func TestCIStep_FixAgentCrashesSurviveGreenChecks(t *testing.T) {
 			sctx.Config.CITimeout = time.Minute
 			sctx.Config.CI.ReleaseAfterChecksPass = true
 			sctx.Config.AutoFix = config.AutoFix{CI: 2}
-			step := (&steps.CIStep{}).SetWaitForNextPoll(func(context.Context, time.Duration) error {
-				t.Fatal("scripted observations must settle without waiting")
-				return nil
-			})
+			// The only wait is the one that confirms the final green; every
+			// earlier observation settles without waiting.
+			clock := newSettleClock()
+			step := (&steps.CIStep{}).SetNow(clock.now).SetWaitForNextPoll(clock.wait)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			executor := pipeline.NewExecutor(sctx.DB, paths.WithRoot(t.TempDir()), sctx.Config, ag,
@@ -91,6 +91,9 @@ func TestCIStep_FixAgentCrashesSurviveGreenChecks(t *testing.T) {
 			}
 			if calls != crashes {
 				t.Fatalf("fixer calls = %d, want %d", calls, crashes)
+			}
+			if clock.waits != 1 {
+				t.Fatalf("waits = %d, want only the one that confirms the final green", clock.waits)
 			}
 			if crashes == 0 {
 				if rawFindings != "" {

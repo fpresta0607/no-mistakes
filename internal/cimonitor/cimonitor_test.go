@@ -110,6 +110,12 @@ func TestChecksPassed(t *testing.T) {
 			wantDeclared: false,
 		},
 		{
+			name:         "cleared while the end-at-green settle window confirms the green",
+			logs:         []string{ChecksPassedMsg, ChecksSettlingMsg},
+			wantReady:    false,
+			wantDeclared: false,
+		},
+		{
 			name:         "cleared when mergeability pending",
 			logs:         []string{ChecksPassedMsg, "mergeable state still pending: unknown"},
 			wantReady:    false,

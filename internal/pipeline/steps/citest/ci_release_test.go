@@ -14,12 +14,13 @@ import (
 )
 
 // TestCIStep_GreenChecksReleaseWithoutWaitingForTheMerge proves the opt-in
-// ci.release_after_checks_pass: the green observation finishes the step there,
-// so it never waits another poll interval (the recorded step duration is the CI
-// window) and it leaves the checks verdict for the executor to complete
-// atomically. Reading the PR state exactly once pins the other half: with no
-// further poll, a merge that happens afterwards cannot be observed and cannot
-// change what this run records.
+// ci.release_after_checks_pass: a green that holds across the settle window
+// finishes the step, so it never waits for the merge (the recorded step
+// duration is the CI window) and it leaves the checks verdict for the executor
+// to complete atomically. The window costs exactly one more wait and one more
+// read, the one that confirms the green, and reading the PR state exactly twice
+// pins the other half: with no poll after the release, a merge that happens
+// afterwards cannot be observed and cannot change what this run records.
 func TestCIStep_GreenChecksReleaseWithoutWaitingForTheMerge(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := stepstest.SetupGitRepo(t)
@@ -43,16 +44,17 @@ func TestCIStep_GreenChecksReleaseWithoutWaitingForTheMerge(t *testing.T) {
 	var logs []string
 	sctx.Log = func(s string) { logs = append(logs, s) }
 
-	step := (&steps.CIStep{}).SetWaitForNextPoll(func(context.Context, time.Duration) error {
-		t.Fatal("the opt-in release finishes at green and must never poll again")
-		return nil
-	})
+	clock := newSettleClock()
+	step := (&steps.CIStep{}).SetNow(clock.now).SetWaitForNextPoll(clock.wait)
 	outcome, err := step.Execute(sctx)
 	if err != nil {
 		t.Fatalf("CI step returned error: %v", err)
 	}
 	if outcome == nil || outcome.NeedsApproval || outcome.AutoFixable || outcome.Findings != "" {
 		t.Fatalf("outcome = %#v, want a plain success verdict", outcome)
+	}
+	if clock.waits != 1 {
+		t.Fatalf("waits = %d, want the one that confirms the green and none after the release", clock.waits)
 	}
 
 	run, err := sctx.DB.GetRun(sctx.Run.ID)
@@ -79,15 +81,71 @@ func TestCIStep_GreenChecksReleaseWithoutWaitingForTheMerge(t *testing.T) {
 	if strings.Contains(joined, cimonitor.ChecksPassedMsg) {
 		t.Fatalf("logs = %v, must not claim the monitor is still watching", logs)
 	}
+	if !strings.Contains(joined, cimonitor.ChecksSettlingMsg) {
+		t.Fatalf("logs = %v, want the green confirmed before the release", logs)
+	}
 
-	if got := countGHStateReads(t, logFile); got != 1 {
-		t.Fatalf("PR state reads = %d, want the single observation the release is made on", got)
+	if got := countGHStateReads(t, logFile); got != 2 {
+		t.Fatalf("PR state reads = %d, want the first green and the read that confirms it", got)
+	}
+}
+
+// TestCIStep_ReleaseSeesACheckThatRegistersAfterTheFirstGreenRead pins the
+// settle window under the opt-in release (issue #478): a workflow the forge had
+// not created yet shows up seconds after the first green read and fails. The
+// release must not have ended the run on that first read, and the late failure
+// is an ordinary CI failure.
+func TestCIStep_ReleaseSeesACheckThatRegistersAfterTheFirstGreenRead(t *testing.T) {
+	t.Parallel()
+	dir, baseSHA, headSHA := stepstest.SetupGitRepo(t)
+
+	env := stepstest.FakeCIGHSequence(t, "OPEN", []string{
+		`[{"name":"build","state":"SUCCESS","bucket":"pass"}]`,
+		`[{"name":"build","state":"SUCCESS","bucket":"pass"},{"name":"lint-and-build","state":"FAILURE","bucket":"fail"}]`,
+	})
+
+	prURL := "https://github.com/test/repo/pull/42"
+	ag := &stepstest.MockAgent{AgentName: "test"}
+	sctx := stepstest.NewTestContextWithDBRecords(t, ag, dir, baseSHA, headSHA, config.Commands{})
+	sctx.CIReadinessChanged = func(ready, _ bool) {
+		if ready {
+			t.Error("a green that did not hold must not publish readiness")
+		}
+	}
+	sctx.Env = env
+	sctx.Run.PRURL = &prURL
+	sctx.Config.CITimeout = 10 * time.Minute
+	sctx.Config.CI.ReleaseAfterChecksPass = true
+
+	var logs []string
+	sctx.Log = func(s string) { logs = append(logs, s) }
+
+	clock := newSettleClock()
+	step := (&steps.CIStep{}).SetNow(clock.now).SetWaitForNextPoll(clock.wait)
+	outcome, err := step.Execute(sctx)
+	if err != nil {
+		t.Fatalf("CI step returned error: %v", err)
+	}
+	if outcome == nil || outcome.CIReadyNoCI != nil {
+		t.Fatalf("outcome = %#v, want no release over a check that failed", outcome)
+	}
+	if !outcome.AutoFixable || !strings.Contains(outcome.Findings, "lint-and-build") {
+		t.Fatalf("outcome = %#v, want an auto-fixable finding naming lint-and-build", outcome)
+	}
+	joined := strings.Join(logs, "\n")
+	if strings.Contains(joined, cimonitor.ChecksPassedCompleteMsg) || !strings.Contains(joined, cimonitor.ChecksSettlingMsg) {
+		t.Fatalf("logs = %v, want the green held back and never released", logs)
+	}
+	if clock.waits != 1 {
+		t.Fatalf("waits = %d, want the one confirming wait after the first green", clock.waits)
 	}
 }
 
 // TestCIStep_TrustedNoCIReleasesWithoutWaiting is the same opt-in release for
 // the other readiness path: a trusted default-branch no_ci declaration with zero
-// registered checks. The declaration stays inspectable on the release line.
+// registered checks. The declaration stays inspectable on the release line, and
+// the release waits for the same confirming read: a workflow the forge has not
+// registered yet is a check an empty list cannot show.
 func TestCIStep_TrustedNoCIReleasesWithoutWaiting(t *testing.T) {
 	t.Parallel()
 	dir, baseSHA, headSHA := stepstest.SetupGitRepo(t)
@@ -111,16 +169,17 @@ func TestCIStep_TrustedNoCIReleasesWithoutWaiting(t *testing.T) {
 	var logs []string
 	sctx.Log = func(s string) { logs = append(logs, s) }
 
-	step := (&steps.CIStep{}).SetWaitForNextPoll(func(context.Context, time.Duration) error {
-		t.Fatal("a declared no-CI head releases at readiness and must never poll again")
-		return nil
-	})
+	clock := newSettleClock()
+	step := (&steps.CIStep{}).SetNow(clock.now).SetWaitForNextPoll(clock.wait)
 	outcome, err := step.Execute(sctx)
 	if err != nil {
 		t.Fatalf("CI step returned error: %v", err)
 	}
 	if outcome == nil || outcome.NeedsApproval || outcome.AutoFixable || outcome.Findings != "" {
 		t.Fatalf("outcome = %#v, want a plain success verdict", outcome)
+	}
+	if clock.waits != 1 {
+		t.Fatalf("waits = %d, want the one that confirms the empty list and none after the release", clock.waits)
 	}
 
 	run, err := sctx.DB.GetRun(sctx.Run.ID)
