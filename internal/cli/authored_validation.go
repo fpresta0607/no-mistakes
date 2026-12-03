@@ -69,7 +69,8 @@ func newValidationAdmissionCmd(isTerminal bool) *cobra.Command {
 			var result ipc.ValidateAuthoredResult
 			if err := environment.client.CallWithContext(waitCtx, ipc.MethodValidateAuthored, &ipc.ValidateAuthoredParams{Request: *request, CallerDir: directory}, &result, ipc.ValidateAuthoredTimeout); err != nil {
 				if isAxiWaitElapsed(ctx, waitCtx, err) {
-					return emitAxiWaitElapsedWhile(command, wait, "waiting for the authored admission", "", "no-mistakes axi status")
+					childID, outcome := admittedChild(environment.p.Socket(), request)
+					return emitAxiWaitElapsedWhile(command, wait, "waiting for the authored admission", childID, "no-mistakes axi status", toon.Field{Key: "admission", Value: outcome})
 				}
 				return emitError(command, 1, fmt.Sprintf("authored admission refused: %v", err), "Preserve the declared source and predecessor; inspect axi status before changing the admission request")
 			}
@@ -120,4 +121,26 @@ func validationFamilyField(family *authoredvalidation.Family) toon.Field {
 		toon.Field{Key: "policy_origin", Value: family.PolicyOrigin}, toon.Field{Key: "controller_policy_sha256", Value: family.ControllerPolicy.SHA256},
 		toon.Field{Key: "spending", Value: phases},
 	)}
+}
+
+// admittedChild reads whether an admission that got no reply made its child,
+// on a connection of its own because the first still owes that reply, once
+// the admission holding the branch settles, so the caller learns whether the
+// run exists without polling status (#563).
+func admittedChild(socket string, request *authoredvalidation.Request) (string, string) {
+	client, err := ipc.Dial(socket)
+	if err != nil {
+		return "", fmt.Sprintf("whether it created a run is unknown, because the daemon could not be reached again: %v", err)
+	}
+	defer client.Close()
+	var result ipc.GetRunsResult
+	if err := client.Call(ipc.MethodGetRunsForHead, &ipc.GetRunsForHeadParams{RepoID: request.RepoID, Branch: request.Branch, HeadSHA: request.CandidateSHA, AfterBranchAdmissions: true}, &result); err != nil {
+		return "", fmt.Sprintf("whether it created a run is unknown: %v", err)
+	}
+	for _, run := range result.Runs {
+		if run.AuthoredValidation != nil && run.AuthoredValidation.PredecessorID == request.PredecessorID {
+			return run.ID, fmt.Sprintf("its run %s exists", run.ID)
+		}
+	}
+	return "", "no run exists for this admission, and repeating the same admission never creates a second run"
 }

@@ -360,6 +360,8 @@ type axiTimeoutOpts struct {
 	refuseLineage func(context.Context, json.RawMessage) (interface{}, error)
 	// validateAuthored, when set, serves the daemon's authored admission.
 	validateAuthored func(context.Context, json.RawMessage) (interface{}, error)
+	// runsForHead, when set, serves the daemon's runs for one branch head.
+	runsForHead func(context.Context, json.RawMessage) (interface{}, error)
 }
 
 type axiTimeoutFixture struct {
@@ -501,6 +503,9 @@ func newAxiTimeoutFixture(t *testing.T, opts axiTimeoutOpts) *axiTimeoutFixture 
 	}
 	if opts.validateAuthored != nil {
 		srv.Handle(ipc.MethodValidateAuthored, opts.validateAuthored)
+	}
+	if opts.runsForHead != nil {
+		srv.Handle(ipc.MethodGetRunsForHead, opts.runsForHead)
 	}
 	if opts.answer != nil {
 		srv.Handle(ipc.MethodAnswerReview, func(context.Context, json.RawMessage) (interface{}, error) {
