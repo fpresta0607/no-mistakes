@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"time"
@@ -222,6 +223,7 @@ func (s *CIStep) HandbackCI(sctx *pipeline.StepContext, request ipc.CIHandbackPa
 			return nil, fmt.Errorf("live PR no longer reports the parked merge conflict")
 		}
 	}
+	var matchedChecks []ipc.CIHandbackMatchedCheck
 	if isOrdinary && !request.Resume && (receipt == nil || receipt.AcceptedHead != nil) {
 		bots := scm.ReviewBotsFor(requiredReviews(sctx))
 		for _, check := range checks {
@@ -230,16 +232,22 @@ func (s *CIStep) HandbackCI(sctx *pipeline.StepContext, request ipc.CIHandbackPa
 			}
 		}
 		for _, finding := range findings.Items {
-			hasFailedCheck := false
-			for _, check := range checks {
-				_, isReviewBot := scm.ReviewBotForCheck(bots, check)
-				if !isReviewBot && check.Failing() && check.Name == finding.Check && (finding.CheckID == "" || finding.CheckID == check.ProviderID) {
-					hasFailedCheck = true
-				}
+			matched, err := matchHandbackFailedCheck(finding, checks, bots)
+			if err != nil {
+				return nil, err
 			}
-			if !hasFailedCheck {
-				return nil, fmt.Errorf("ordinary CI handback requires a genuine structured failed check for %s", finding.Check)
+			// A handback never writes the step row, so the match is reported
+			// through the result and the daemon log, never sctx.Log.
+			attempt := matched.ProviderID
+			if attempt == "" {
+				attempt = "(no provider id)"
 			}
+			matchedCheck := ipc.CIHandbackMatchedCheck{Check: finding.Check, Attempt: attempt}
+			if finding.CheckID != "" && finding.CheckID != matched.ProviderID {
+				matchedCheck.RecordedAttempt = finding.CheckID
+			}
+			matchedChecks = append(matchedChecks, matchedCheck)
+			slog.Info("ci handback: matched finding to check attempt", "run_id", run.ID, "check", matchedCheck.Check, "attempt", matchedCheck.Attempt, "recorded_attempt", matchedCheck.RecordedAttempt)
 		}
 	}
 	baseRef := "refs/heads/" + pr.BaseBranch
@@ -292,7 +300,7 @@ func (s *CIStep) HandbackCI(sctx *pipeline.StepContext, request ipc.CIHandbackPa
 		callerHead = receipt.Source.CallerHead
 	}
 	result := &ipc.CIHandbackResult{RunID: run.ID, PRURL: pr.URL, ReleasedHead: receipt.ReleasedHead, RoundID: receipt.RoundID,
-		Binding: ipc.CIHandbackBinding{RepoID: repo.ID, RunID: run.ID, Branch: run.Branch, CallerDir: receipt.CallerDir, CallerHead: callerHead, CurrentHead: receipt.ReleasedHead, PublishedHead: receipt.ReleasedHead, PushGeneration: receipt.PushGeneration}}
+		Binding: ipc.CIHandbackBinding{RepoID: repo.ID, RunID: run.ID, Branch: run.Branch, CallerDir: receipt.CallerDir, CallerHead: callerHead, CurrentHead: receipt.ReleasedHead, PublishedHead: receipt.ReleasedHead, PushGeneration: receipt.PushGeneration}, MatchedChecks: matchedChecks}
 	if request.Resume {
 		if request.HeadSHA == receipt.ReleasedHead {
 			return nil, fmt.Errorf("follow-up head must include a committed correction preserving the released source")
@@ -414,4 +422,46 @@ func (s *CIStep) HandbackCI(sctx *pipeline.StepContext, request ipc.CIHandbackPa
 	result.AcceptedHead = request.HeadSHA
 	result.ReceiptID = receipt.ID
 	return result, nil
+}
+
+// matchHandbackFailedCheck ties a CI finding to the failing check an ordinary
+// handback may release. A finding records the provider id of the attempt it was
+// parked from. After a rerun of the failed jobs the head reports only the latest
+// attempt under a new id, so a recorded attempt that is gone from the head
+// matches the one same-name check that still fails. Every refusal keeps the
+// "genuine structured failed check" prefix that callers match on.
+func matchHandbackFailedCheck(finding types.Finding, checks []scm.Check, bots []scm.ReviewBot) (scm.Check, error) {
+	refuse := func(reason string) (scm.Check, error) {
+		return scm.Check{}, fmt.Errorf("ordinary CI handback requires a genuine structured failed check for %s: %s", finding.Check, reason)
+	}
+	var sameName []scm.Check
+	for _, check := range checks {
+		if _, isReviewBot := scm.ReviewBotForCheck(bots, check); !isReviewBot && check.Name == finding.Check {
+			sameName = append(sameName, check)
+		}
+	}
+	for _, check := range sameName {
+		if check.Failing() && (finding.CheckID == "" || finding.CheckID == check.ProviderID) {
+			return check, nil
+		}
+	}
+	if finding.CheckID == "" {
+		return refuse("no failing check of that name on the head")
+	}
+	for _, check := range checks {
+		if check.ProviderID == finding.CheckID {
+			return refuse(fmt.Sprintf("its recorded attempt %s is still on the head and does not fail (%s)", finding.CheckID, check.Bucket))
+		}
+	}
+	switch len(sameName) {
+	case 0:
+		return refuse("the head reports no check of that name")
+	case 1:
+		if !sameName[0].Failing() {
+			return refuse(fmt.Sprintf("its latest attempt %s does not fail (%s)", sameName[0].ProviderID, sameName[0].Bucket))
+		}
+		return sameName[0], nil
+	default:
+		return refuse(fmt.Sprintf("%d checks of that name are on the head and none is its recorded attempt %s, so its latest attempt is ambiguous", len(sameName), finding.CheckID))
+	}
 }

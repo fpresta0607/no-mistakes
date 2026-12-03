@@ -139,7 +139,8 @@ func TestAxiHandbackBindsPostValidationReleaseThroughIPC(t *testing.T) {
 			}
 			requests <- request
 			return &ipc.CIHandbackResult{RunID: active.ID, PRURL: *active.PRURL, ReleasedHead: active.HeadSHA, ReceiptID: "native-receipt", RoundID: request.RoundID,
-				Binding: ipc.CIHandbackBinding{RepoID: request.RepoID, RunID: request.RunID, Branch: request.Branch, CallerDir: request.CallerDir, CallerHead: request.HeadSHA, CurrentHead: active.HeadSHA, PublishedHead: request.PublishedHead, PushGeneration: request.PushGeneration}}, nil
+				MatchedChecks: []ipc.CIHandbackMatchedCheck{{Check: "tests", Attempt: "github-check-run:202", RecordedAttempt: "github-check-run:101"}, {Check: "lint", Attempt: "github-check-run:303"}},
+				Binding:       ipc.CIHandbackBinding{RepoID: request.RepoID, RunID: request.RunID, Branch: request.Branch, CallerDir: request.CallerDir, CallerHead: request.HeadSHA, CurrentHead: active.HeadSHA, PublishedHead: request.PublishedHead, PushGeneration: request.PushGeneration}}, nil
 		})
 	})
 	local, err := os.Getwd()
@@ -229,5 +230,10 @@ func TestAxiHandbackBindsPostValidationReleaseThroughIPC(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "native-receipt") || !strings.Contains(output.String(), "fresh validation") {
 		t.Fatalf("CLI lost receipt or required revalidation: %s", output.String())
+	}
+	for _, want := range []string{"matched_checks", "github-check-run:202", "github-check-run:101", "github-check-run:303"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("CLI release output lost matched check %q: %s", want, output.String())
+		}
 	}
 }
