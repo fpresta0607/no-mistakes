@@ -22,6 +22,18 @@ func (snapshot TerminalSnapshot) Digest() string {
 	return snapshotDigest(payload)
 }
 
+// withoutCustodyRecovery is what a frozen predecessor is compared on. Custody
+// recovery writes terminal_head_verified_at and terminal_source_state on a
+// terminal run after it may already be frozen as a predecessor, so a live
+// re-read and the stored copy must both drop them. They are custody state, not
+// validation evidence, and head_sha and every other field stay pinned. It is
+// applied at comparison time only, never when a snapshot is read or hashed,
+// because existing admissions were stored with whatever those fields held.
+func (snapshot TerminalSnapshot) withoutCustodyRecovery() TerminalSnapshot {
+	snapshot.Run.TerminalHeadVerifiedAt, snapshot.Run.TerminalSourceState = nil, nil
+	return snapshot
+}
+
 func snapshotDigest(payload []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(payload))
 }
