@@ -354,9 +354,9 @@ A conflicting submitted head, validation generation, intent, or [pinned Pi profi
 A different nonce creates a distinct run rather than reattaching to a same-head run; both post-receive creation and the up-to-date-push fallback follow this contract.
 A launch whose caller stopped waiting before it cancelled an active run or created its own stops there and records nothing, so a retry with the same nonce creates the one run; a launch already past that point finishes, and the retry reattaches to its run.
 When the gate push does not create the run, the command asks the daemon to start it and waits for the reply for at most 15 minutes of `--wait`.
-The daemon stops such a start one second before that deadline if it has not yet cancelled or created anything, and its refusal says that no run exists for the nonce.
-A refusal from a start the daemon has begun says whether a run exists for its nonce.
-If no reply arrives at all, the command reads the nonce's run on a fresh connection: it continues with that run when one exists, and otherwise reports that none exists.
+The daemon stops such a start one second before that deadline if it has not yet cancelled or created anything, and its refusal says that no run exists for the nonce, or that none exists yet while another admission of the same nonce is still under way.
+A refusal from a start the daemon has begun says the same about its nonce.
+If no reply arrives at all, or `--wait` elapses during the gate push or while waiting for the push's run, the command reads the nonce's run on a fresh connection once the admission holding the branch has finished: it continues with that run when one exists, reports that none exists when no admission of the nonce is still under way, and otherwise reports that whether a run exists is not known yet.
 A retry with the same nonce never creates a second run.
 The up-to-date-push fallback preserves the latest same-head run's PR URL unless its recorded PR state is closed or merged, including when an explicit `--base-branch` retargets that PR.
 An explicit `--base-branch` is persisted on creation and must match the stored per-run base on replay; omitting it on replay preserves the stored base.

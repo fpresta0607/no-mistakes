@@ -70,6 +70,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 	// of naming whichever call happened to check the deadline next.
 	admissionCtx, cancelAdmission := admissionContext(ctx)
 	defer cancelAdmission()
+	endUnderWay := m.underWay.begin(authoredUnderWayKey(request.PredecessorID))
 	admissionStart := time.Now()
 	var stageNames []string
 	var stageStarts []time.Time
@@ -106,6 +107,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 	enterStage("waiting for the branch lock and the run manager")
 	var result *ipc.ValidateAuthoredResult
 	_, err := m.withBranchLockContext(ctx, request.RepoID, request.Branch, func() (_ string, err error) {
+		defer endUnderWay()
 		enterStage("reading the predecessor")
 		if m.shuttingDown.Load() {
 			return "", fmt.Errorf("daemon is shutting down")
@@ -458,6 +460,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		isScheduled, result.Started = true, true
 		return child.ID, nil
 	})
+	endUnderWay()
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		limit, stage, ranOut := fmt.Sprintf("its %s stage budget", authoredStageTimeout), len(stageStarts)-1, time.Now()
 		if deadline, hasDeadline := admissionCtx.Deadline(); hasDeadline && admissionCtx.Err() != nil {
@@ -475,6 +478,8 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 			outcome = fmt.Sprintf("whether it created a run is unknown: %v", lookupErr)
 		} else if event != nil {
 			outcome = fmt.Sprintf("its run %s exists", event.ChildID)
+		} else if m.underWay.count(authoredUnderWayKey(request.PredecessorID)) > 0 {
+			outcome = "no run exists for this admission yet, but another admission of the same predecessor is still under way and may create it"
 		}
 		return nil, fmt.Errorf("authored admission ran out of %s while %s (%s into that stage, %s into the admission; stages: %s): %w; %s", limit, stageNames[stage], ranOut.Sub(stageStarts[stage]).Round(time.Millisecond), ranOut.Sub(admissionStart).Round(time.Millisecond), stageTimes(), err, outcome)
 	}

@@ -1694,12 +1694,22 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 		return &ipc.GetRunsResult{Runs: infos}, nil
 	})
 
-	srv.Handle(ipc.MethodGetRunsForHead, func(_ context.Context, params json.RawMessage) (interface{}, error) {
+	srv.Handle(ipc.MethodGetRunsForHead, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
 		var p ipc.GetRunsForHeadParams
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		runs, err := d.GetRunsByRepoHead(p.RepoID, p.Branch, p.HeadSHA)
+		var runs []*db.Run
+		read := func() (err error) {
+			runs, err = d.GetRunsByRepoHead(p.RepoID, p.Branch, p.HeadSHA)
+			return err
+		}
+		var err error
+		if p.AfterBranchAdmissions {
+			err = mgr.afterBranchAdmissions(ctx, p.RepoID, p.Branch, read)
+		} else {
+			err = read()
+		}
 		if err != nil {
 			return nil, fmt.Errorf("get runs for head: %w", err)
 		}
@@ -1785,7 +1795,7 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 		return struct{}{}, nil
 	})
 
-	srv.Handle(ipc.MethodClaimLaunchReceipt, func(_ context.Context, params json.RawMessage) (interface{}, error) {
+	srv.Handle(ipc.MethodClaimLaunchReceipt, func(ctx context.Context, params json.RawMessage) (interface{}, error) {
 		if err := mgr.beginAdmission(); err != nil {
 			return nil, err
 		}
@@ -1804,7 +1814,25 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 		if err != nil {
 			return nil, err
 		}
-		run, claimed, err := d.ClaimBoundLaunchReceipt(p.RepoID, p.Branch, p.LaunchNonce, p.SubmittedHeadSHA, p.ValidationGeneration, p.IntentDigest, prBaseBranch, p.OmitIntent, p.PRTextDigest, p.LaunchAssertion, p.PiProfile)
+		var run *db.Run
+		var claimed bool
+		claim := func() (err error) {
+			run, claimed, err = d.ClaimBoundLaunchReceipt(p.RepoID, p.Branch, p.LaunchNonce, p.SubmittedHeadSHA, p.ValidationGeneration, p.IntentDigest, prBaseBranch, p.OmitIntent, p.PRTextDigest, p.LaunchAssertion, p.PiProfile)
+			return err
+		}
+		if p.AfterBranchAdmissions {
+			err = mgr.afterBranchAdmissions(ctx, p.RepoID, p.Branch, func() error {
+				if err := claim(); err != nil || run != nil {
+					return err
+				}
+				if mgr.underWay.count(launchUnderWayKey(p.RepoID, p.Branch, p.LaunchNonce)) > 0 {
+					return fmt.Errorf("no run exists for launch nonce %q yet, but an admission of that nonce is still under way and may create it", p.LaunchNonce)
+				}
+				return nil
+			})
+		} else {
+			err = claim()
+		}
 		if err != nil {
 			return nil, fmt.Errorf("claim launch receipt: %w", err)
 		}

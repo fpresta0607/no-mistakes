@@ -63,28 +63,38 @@ func evidenceRootFor(p *paths.Paths, global *config.GlobalConfig) string {
 	return roots[0]
 }
 
-func evidenceWorktreePaths(p *paths.Paths, global *config.GlobalConfig, d *db.DB) ([]string, error) {
-	dirs := []string{p.WorktreesDir()}
+// evidencePlacements are the worktree paths an evidence root must not overlap.
+// configured holds the few placements an operator names (the worktrees
+// directory, worktree_roots keys and values, registered checkouts), any of
+// which may be a symlink. runDirs holds every run directory ever recorded,
+// each one created by git worktree add as a plain directory.
+type evidencePlacements struct {
+	configured []string
+	runDirs    []string
+}
+
+func evidenceWorktreePaths(p *paths.Paths, global *config.GlobalConfig, d *db.DB) (evidencePlacements, error) {
+	placements := evidencePlacements{configured: []string{p.WorktreesDir()}}
 	if global != nil {
 		for checkout, root := range global.WorktreeRoots {
-			dirs = append(dirs, checkout, root)
+			placements.configured = append(placements.configured, checkout, root)
 		}
 	}
 	if d != nil {
 		recorded, err := d.GetRunWorktreeDirs()
 		if err != nil {
-			return nil, err
+			return evidencePlacements{}, err
 		}
-		dirs = append(dirs, recorded...)
+		placements.runDirs = recorded
 		repos, err := d.GetRepos()
 		if err != nil {
-			return nil, err
+			return evidencePlacements{}, err
 		}
 		for _, repo := range repos {
-			dirs = append(dirs, repo.WorkingPath)
+			placements.configured = append(placements.configured, repo.WorkingPath)
 		}
 	}
-	return dirs, nil
+	return placements, nil
 }
 
 // evidencePlacementContains is worktrees.Contains, a variable so a test can
@@ -92,16 +102,23 @@ func evidenceWorktreePaths(p *paths.Paths, global *config.GlobalConfig, d *db.DB
 var evidencePlacementContains = worktrees.Contains
 
 // evidencePlacementConflict returns a worktree path that root overlaps, or "".
-// worktreePaths holds every run directory ever recorded, and each comparison
-// resolves paths on the filesystem, so comparing them one by one cost minutes
-// on a long history under slow disks and held admissions past their callers
-// (#563). Paths are compared by parent instead: root overlaps a path only if
-// it contains that path's parent or lies within it, so one comparison settles
-// a parent, and only a root inside a parent compares that parent's paths.
-func evidencePlacementConflict(root string, worktreePaths []string) string {
+// Each configured placement is compared on its own, following a symlink to
+// its target. The run directories are every one ever recorded, and each
+// comparison resolves paths on the filesystem, so comparing them one by one
+// cost minutes on a long history under slow disks and held admissions past
+// their callers (#563). They are compared by parent instead: root overlaps a
+// plain directory only if it contains that directory's parent or lies within
+// it, so one comparison settles a parent, and only a root inside a parent
+// compares that parent's run directories.
+func evidencePlacementConflict(root string, placements evidencePlacements) string {
+	for _, dir := range placements.configured {
+		if dir != "" && (evidencePlacementContains(dir, root) || evidencePlacementContains(root, dir)) {
+			return dir
+		}
+	}
 	var parents []string
 	byParent := map[string][]string{}
-	for _, dir := range worktreePaths {
+	for _, dir := range placements.runDirs {
 		if dir == "" {
 			continue
 		}
@@ -310,7 +327,7 @@ func reapEvidence(d *db.DB, root string, policy evidenceReapPolicy, now time.Tim
 			if pinned := run.EvidencePath(); pinned != "" && worktrees.Canonical(pinned) != worktrees.Canonical(path) {
 				continue
 			}
-			if wt := run.WorktreePath(); wt != "" && evidencePlacementConflict(path, []string{wt}) != "" {
+			if wt := run.WorktreePath(); wt != "" && evidencePlacementConflict(path, evidencePlacements{runDirs: []string{wt}}) != "" {
 				continue
 			}
 			info, err := entry.Info()

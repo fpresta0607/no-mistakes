@@ -715,7 +715,7 @@ func TestEvidencePlacementConflictComparesEachPlacementOnce(t *testing.T) {
 			t.Cleanup(func() { evidencePlacementContains = original })
 
 			// Act
-			conflict := evidencePlacementConflict(root, runDirs)
+			conflict := evidencePlacementConflict(root, evidencePlacements{runDirs: runDirs})
 
 			// Assert
 			if (conflict != "") != test.wantConflict {
@@ -723,6 +723,46 @@ func TestEvidencePlacementConflictComparesEachPlacementOnce(t *testing.T) {
 			}
 			if test.maxComparison > 0 && comparisons > test.maxComparison {
 				t.Fatalf("checking 1000 runs in one placement made %d filesystem comparisons, want at most %d", comparisons, test.maxComparison)
+			}
+		})
+	}
+}
+
+// A configured placement that is a symlink was compared through its lexical
+// parent, which does not contain the symlink's target, so an evidence root
+// inside that target was accepted inside the worktree placement. Configured
+// placements are compared one by one again, following the symlink (#563).
+func TestPinRunEvidenceDirAvoidsASymlinkedConfiguredPlacement(t *testing.T) {
+	for _, entry := range []string{"worktree root", "checkout"} {
+		t.Run(entry, func(t *testing.T) {
+			// Arrange
+			f := newEvidenceFixture(t)
+			target := filepath.Join(t.TempDir(), "worktrees")
+			evidence := filepath.Join(target, "evidence")
+			if err := os.MkdirAll(evidence, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			alias := filepath.Join(t.TempDir(), "alias")
+			if err := os.Symlink(target, alias); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			global := &config.GlobalConfig{EvidenceDir: evidence, WorktreeRoots: map[string]string{f.repo.WorkingPath: alias}}
+			if entry == "checkout" {
+				global.WorktreeRoots = map[string]string{alias: t.TempDir()}
+			}
+			run, err := f.db.InsertRun(f.repo.ID, "new", "head", "base")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := &RunManager{db: f.db, paths: f.p}
+
+			// Act
+			err = m.pinRunEvidenceDir(run, global)
+
+			// Assert
+			want := filepath.Join(f.p.EvidenceDir(), run.ID)
+			if err != nil || run.EvidencePath() != want {
+				t.Fatalf("evidence pin under a symlinked %s = (%q, %v), want the default %q", entry, run.EvidencePath(), err, want)
 			}
 		})
 	}

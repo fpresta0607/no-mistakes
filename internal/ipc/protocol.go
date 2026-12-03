@@ -307,6 +307,11 @@ type ClaimLaunchReceiptParams struct {
 	// PRTextDigest is db.PRTextDigest of the supplied PR title and
 	// description, "" for none. A replay must match the run's stored text.
 	PRTextDigest string `json:"pr_text_digest,omitempty"`
+	// AfterBranchAdmissions waits, up to the request's deadline, for the
+	// admission holding the branch, and refuses while another admission of
+	// the nonce is under way, so a claim made after a start lost its reply
+	// finds no run only when none will be made for it (#563).
+	AfterBranchAdmissions bool `json:"after_branch_admissions,omitempty"`
 }
 
 // GetRunParams requests a single run by ID.
@@ -343,6 +348,9 @@ type GetRunsForHeadParams struct {
 	RepoID  string `json:"repo_id"`
 	Branch  string `json:"branch"`
 	HeadSHA string `json:"head_sha"`
+	// AfterBranchAdmissions reads only once the admission holding the branch
+	// created its run or refused, waiting up to the request's deadline (#563).
+	AfterBranchAdmissions bool `json:"after_branch_admissions,omitempty"`
 }
 
 // GetActiveRunParams requests the active run for a repo.

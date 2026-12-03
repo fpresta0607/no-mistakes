@@ -124,8 +124,9 @@ func validationFamilyField(family *authoredvalidation.Family) toon.Field {
 }
 
 // admittedChild reads whether an admission that got no reply made its child,
-// on a connection of its own because the first still owes that reply, so the
-// caller learns whether the run exists without polling status (#563).
+// on a connection of its own because the first still owes that reply, once
+// the admission holding the branch settles, so the caller learns whether the
+// run exists without polling status (#563).
 func admittedChild(socket string, request *authoredvalidation.Request) (string, string) {
 	client, err := ipc.Dial(socket)
 	if err != nil {
@@ -133,7 +134,7 @@ func admittedChild(socket string, request *authoredvalidation.Request) (string, 
 	}
 	defer client.Close()
 	var result ipc.GetRunsResult
-	if err := client.Call(ipc.MethodGetRunsForHead, &ipc.GetRunsForHeadParams{RepoID: request.RepoID, Branch: request.Branch, HeadSHA: request.CandidateSHA}, &result); err != nil {
+	if err := client.Call(ipc.MethodGetRunsForHead, &ipc.GetRunsForHeadParams{RepoID: request.RepoID, Branch: request.Branch, HeadSHA: request.CandidateSHA, AfterBranchAdmissions: true}, &result); err != nil {
 		return "", fmt.Sprintf("whether it created a run is unknown: %v", err)
 	}
 	for _, run := range result.Runs {

@@ -439,7 +439,7 @@ func runAxiRunWithPRText(cmd *cobra.Command, autoYes bool, skipSteps []types.Ste
 		if strings.TrimSpace(validationGeneration) == "" {
 			return emitError(cmd, 2, "--validation-generation is required with --launch-nonce")
 		}
-		receipt, err := claimLaunchReceipt(env.client, env.repo.ID, branch, launchNonce, headSHA, validationGeneration, digestLaunchIntent(intent), baseBranch, omitIntent, expected, prText, profile)
+		receipt, err := claimLaunchReceipt(env.client, false, env.repo.ID, branch, launchNonce, headSHA, validationGeneration, digestLaunchIntent(intent), baseBranch, omitIntent, expected, prText, profile)
 		if err != nil {
 			return emitError(cmd, 1, fmt.Sprintf("claim launch receipt: %v", err))
 		}
@@ -1042,13 +1042,14 @@ func triggerRunWithPRText(ctx context.Context, env *axiEnv, branch string, skipS
 	return rr.RunID, nil
 }
 
-func claimLaunchReceipt(client *ipc.Client, repoID, branch, launchNonce, submittedHeadSHA, validationGeneration, intentDigest, baseBranch string, omitIntent bool, expected *launchassert.Expectation, prText db.RunPRText, profiles ...*agentcfg.PiProfile) (*ipc.LaunchReceipt, error) {
+func claimLaunchReceipt(client *ipc.Client, isAfterBranchAdmissions bool, repoID, branch, launchNonce, submittedHeadSHA, validationGeneration, intentDigest, baseBranch string, omitIntent bool, expected *launchassert.Expectation, prText db.RunPRText, profiles ...*agentcfg.PiProfile) (*ipc.LaunchReceipt, error) {
 	var result ipc.ClaimLaunchReceiptResult
 	if err := client.Call(ipc.MethodClaimLaunchReceipt, &ipc.ClaimLaunchReceiptParams{
 		LaunchAssertion: expected,
 		RepoID:          repoID, Branch: branch, LaunchNonce: launchNonce, PiProfile: agentcfg.OptionalPiProfile(profiles),
 		SubmittedHeadSHA: submittedHeadSHA, ValidationGeneration: validationGeneration, IntentDigest: intentDigest, PRBaseBranch: baseBranch, OmitIntent: omitIntent,
-		PRTextDigest: db.PRTextDigest(prText.Title, prText.Body),
+		PRTextDigest:          db.PRTextDigest(prText.Title, prText.Body),
+		AfterBranchAdmissions: isAfterBranchAdmissions,
 	}, &result); err != nil {
 		return nil, err
 	}
@@ -1093,14 +1094,34 @@ func triggerProofRun(ctx context.Context, env *axiEnv, branch, headSHA string, s
 	if state := freshRunBranchOwnershipState(ctx, env); state != nil {
 		return nil, &branchOwnershipError{state: *state}
 	}
+	// A push, receipt poll or start cut off by the caller's deadline may still
+	// have made the run, so each reads the nonce's run after the admission on
+	// the branch settles and says whether it exists (#563).
+	claimUnanswered := func(unanswered error) (*ipc.LaunchReceipt, error) {
+		client, receipt, err := claimUnansweredLaunch(env.p.Socket(), launchNonce, unanswered, func(client *ipc.Client) (*ipc.LaunchReceipt, error) {
+			return claimLaunchReceipt(client, true, env.repo.ID, branch, launchNonce, headSHA, validationGeneration, digestLaunchIntent(intent), baseBranch, omitIntent, expected, prText, profile)
+		})
+		if err != nil {
+			return nil, err
+		}
+		env.client.Close()
+		env.client = client
+		return receipt, nil
+	}
 	pushErr := git.PushCommitWithOptionsSkippingHooks(ctx, ".", gate.RemoteName, headSHA, "refs/heads/"+branch, "", false, pushOptions)
 	if pushErr != nil {
+		if ctx.Err() != nil {
+			return claimUnanswered(fmt.Errorf("push %q to gate: %w", branch, pushErr))
+		}
 		if state := freshRunBranchOwnershipState(ctx, env); state != nil {
 			return nil, &branchOwnershipError{state: *state}
 		}
 		return nil, fmt.Errorf("push %q to gate: %w", branch, pushErr)
 	}
 	if receipt, err := waitForLaunchReceipt(ctx, env.client, env.repo.ID, branch, launchNonce, headSHA, validationGeneration, intent, baseBranch, omitIntent, prText, triggerWaitTimeout, expected, profile); err != nil {
+		if ctx.Err() != nil {
+			return claimUnanswered(fmt.Errorf("wait for launch receipt: %w", err))
+		}
 		return nil, err
 	} else if receipt != nil {
 		return receipt, nil
@@ -1115,15 +1136,7 @@ func triggerProofRun(ctx context.Context, env *axiEnv, branch, headSHA string, s
 		if !ipc.IsCallTimeout(err) && !errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("start fresh run: %w", err)
 		}
-		client, receipt, err := claimUnansweredLaunch(env.p.Socket(), launchNonce, err, func(client *ipc.Client) (*ipc.LaunchReceipt, error) {
-			return claimLaunchReceipt(client, env.repo.ID, branch, launchNonce, headSHA, validationGeneration, digestLaunchIntent(intent), baseBranch, omitIntent, expected, prText, profile)
-		})
-		if err != nil {
-			return nil, fmt.Errorf("start fresh run: %w", err)
-		}
-		env.client.Close()
-		env.client = client
-		return receipt, nil
+		return claimUnanswered(fmt.Errorf("start fresh run: %w", err))
 	}
 	if err := result.Receipt.LaunchAssertionProof.Check(expected); err != nil {
 		return nil, err
@@ -1158,7 +1171,7 @@ func waitForLaunchReceipt(ctx context.Context, client *ipc.Client, repoID, branc
 	poll := time.NewTicker(150 * time.Millisecond)
 	defer poll.Stop()
 	for {
-		receipt, err := claimLaunchReceipt(client, repoID, branch, launchNonce, submittedHeadSHA, validationGeneration, digestLaunchIntent(intent), baseBranch, omitIntent, expected, prText, profiles...)
+		receipt, err := claimLaunchReceipt(client, false, repoID, branch, launchNonce, submittedHeadSHA, validationGeneration, digestLaunchIntent(intent), baseBranch, omitIntent, expected, prText, profiles...)
 		if err != nil {
 			return nil, err
 		}

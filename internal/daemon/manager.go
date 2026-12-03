@@ -93,6 +93,7 @@ type RunManager struct {
 	startup         *startupProgress
 
 	branchLocks sync.Map // repoID+"/"+branch → *sync.Mutex
+	underWay    admissionsUnderWay
 
 	// preservedWorktrees is what the worktree reaper's discovery remembers of
 	// the leftovers it keeps, so an unchanged one is not observed with Git on
@@ -1277,6 +1278,7 @@ func (m *RunManager) startFreshLaunch(ctx context.Context, repo *db.Repo, branch
 	// retains its historical normalization.
 	persistedIntent := intent
 	requestDigest := digestIntent(persistedIntent)
+	endUnderWay := m.underWay.begin(launchUnderWayKey(repo.ID, branch, launchNonce))
 	var receipt ipc.LaunchReceipt
 	// The wait for the branch, like every check before the launch commits, ends
 	// at its caller's deadline, so a launch queued behind a slow one is refused
@@ -1284,6 +1286,7 @@ func (m *RunManager) startFreshLaunch(ctx context.Context, repo *db.Repo, branch
 	lockCtx, stopLockWait := admissionContext(ctx)
 	defer stopLockWait()
 	_, err = m.withBranchLockContext(lockCtx, repo.ID, branch, func() (string, error) {
+		defer endUnderWay()
 		existing, err := m.db.GetRunByLaunchNonce(repo.ID, branch, launchNonce)
 		if err != nil {
 			return "", err
@@ -1401,6 +1404,7 @@ func (m *RunManager) startFreshLaunch(ctx context.Context, repo *db.Repo, branch
 		}
 		return runID, nil
 	})
+	endUnderWay()
 	if err != nil {
 		return ipc.LaunchReceipt{}, m.launchOutcome(repo.ID, branch, launchNonce, err)
 	}
@@ -1409,11 +1413,15 @@ func (m *RunManager) startFreshLaunch(ctx context.Context, repo *db.Repo, branch
 
 // launchOutcome adds to a refused launch whether a run is bound to its nonce,
 // so its caller knows without polling status whether the run exists (#563).
+// Only another admission of the same nonce still under way can bind a run the
+// read did not find.
 func (m *RunManager) launchOutcome(repoID, branch, launchNonce string, err error) error {
 	run, lookupErr := m.db.GetRunByLaunchNonce(repoID, branch, launchNonce)
 	switch {
 	case lookupErr != nil:
 		return errors.Join(err, fmt.Errorf("read whether launch nonce %q has a run: %w", launchNonce, lookupErr))
+	case run == nil && m.underWay.count(launchUnderWayKey(repoID, branch, launchNonce)) > 0:
+		return fmt.Errorf("%w; no run exists for launch nonce %q yet, but another admission of that nonce is still under way and may create it", err, launchNonce)
 	case run == nil:
 		return fmt.Errorf("%w; no run exists for launch nonce %q, and a retry with the same nonce never creates a second run", err, launchNonce)
 	default:
@@ -1912,7 +1920,15 @@ func (m *RunManager) startRunWithPRText(ctx context.Context, repo *db.Repo, bran
 // when no intent is supplied, RunIntentSourceAgent for a new explicit
 // override, and RunIntentSourceRerun for inherited explicit intent.
 func (m *RunManager) startRunWithIntentSource(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent, source, prBaseBranch string, omitIntent bool, inheritedPRURL, planID string, closingIssues, testOutputDirs []string, agentEnv map[string]string, prText db.RunPRText, profiles ...*agentcfg.PiProfile) (string, error) {
-	return m.withBranchLock(repo.ID, branch, func() (string, error) {
+	// A plain push is never stopped, so its wait for the branch is never
+	// bounded; any other start's wait ends at its caller's deadline (#563).
+	lockCtx := context.Background()
+	if trigger != "push" {
+		var stopLockWait context.CancelFunc
+		lockCtx, stopLockWait = admissionContext(ctx)
+		defer stopLockWait()
+	}
+	return m.withBranchLockContext(lockCtx, repo.ID, branch, func() (string, error) {
 		return m.startRunWithIntentSourceLocked(ctx, repo, branch, headSHA, baseSHA, trigger, skipSteps, intent, source, "", "", "", prBaseBranch, omitIntent, inheritedPRURL, planID, closingIssues, testOutputDirs, agentEnv, prText, nil, nil, profiles...)
 	})
 }
@@ -1942,6 +1958,21 @@ func (m *RunManager) withBranchLockContext(ctx context.Context, repoID, branch s
 	}
 	defer m.endAdmission()
 	return action()
+}
+
+// afterBranchAdmissions runs read while it holds the branch lock, which every
+// admission holds until its run is created or refused, so a read made after a
+// start lost its reply sees whatever that start created (#563). The wait ends
+// at its caller's deadline.
+func (m *RunManager) afterBranchAdmissions(ctx context.Context, repoID, branch string, read func() error) error {
+	waitCtx, stopWait := admissionContext(ctx)
+	defer stopWait()
+	branchMu := m.branchMutex(repoID, branch)
+	if err := lockContext(waitCtx, branchMu); err != nil {
+		return fmt.Errorf("an admission still holds branch %q, so whether it creates a run is not known yet: %w", branch, err)
+	}
+	defer branchMu.Unlock()
+	return read()
 }
 
 // lockContext locks mu, or returns ctx's error once ctx ends first. A lock

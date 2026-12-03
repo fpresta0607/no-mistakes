@@ -103,8 +103,12 @@ func (m *RunManager) HandleRetry(ctx context.Context, repoID, branch, runID, cal
 		return nil, fmt.Errorf("unknown repo %s", repoID)
 	}
 	var link db.RunRetry
-	_, err = m.withBranchLock(repo.ID, branch, func() (string, error) {
-		launch, err := m.proveRetry(ctx, repo, branch, runID, callerHeadSHA)
+	// The wait for the branch and the proofs, like every check before the
+	// continuation commits, end at the caller's deadline (#563).
+	admitCtx, stopAdmission := admissionContext(ctx)
+	defer stopAdmission()
+	_, err = m.withBranchLockContext(admitCtx, repo.ID, branch, func() (string, error) {
+		launch, err := m.proveRetry(admitCtx, repo, branch, runID, callerHeadSHA)
 		if err != nil {
 			return "", err
 		}
