@@ -162,7 +162,20 @@ func newAxiHandbackCmd() *cobra.Command {
 					nextCode = "integrate_ci_handback"
 					nextCommand = fmt.Sprintf("git merge --no-ff --no-edit refs/no-mistakes/ci-handback/%s/%d/published", result.RunID, result.Binding.PushGeneration)
 				}
-				fields = append(fields, toon.Field{Key: "handback", Value: state}, toon.Field{Key: "next_action", Value: toon.NewObject(toon.Field{Key: "code", Value: nextCode}, toon.Field{Key: "command", Value: nextCommand})}, toon.Field{Key: "help", Value: []string{"Preserve both released and original author histories, commit the correction, then resume from this worktree with this receipt.", "Failed CI remains unresolved; readiness requires fresh validation of the submitted head."}})
+				fields = append(fields, toon.Field{Key: "handback", Value: state})
+				if len(result.MatchedChecks) > 0 {
+					type matchedCheckOutput struct {
+						Check           string `toon:"check"`
+						Attempt         string `toon:"attempt"`
+						RecordedAttempt string `toon:"recorded_attempt,omitempty"`
+					}
+					matched := make([]matchedCheckOutput, len(result.MatchedChecks))
+					for index, check := range result.MatchedChecks {
+						matched[index] = matchedCheckOutput{Check: check.Check, Attempt: check.Attempt, RecordedAttempt: check.RecordedAttempt}
+					}
+					fields = append(fields, toon.Field{Key: "matched_checks", Value: matched})
+				}
+				fields = append(fields, toon.Field{Key: "next_action", Value: toon.NewObject(toon.Field{Key: "code", Value: nextCode}, toon.Field{Key: "command", Value: nextCommand})}, toon.Field{Key: "help", Value: []string{"Preserve both released and original author histories, commit the correction, then resume from this worktree with this receipt.", "Failed CI remains unresolved; readiness requires fresh validation of the submitted head."}})
 				emitDoc(command, fields...)
 				return nil
 			}
