@@ -164,7 +164,7 @@ no-mistakes axi run --intent "the user's goal" --pr-title "Add widget export" --
 | `--pr-body-file` | `string` | (none) | Read the PR description used verbatim when this run creates the PR; `-` reads stdin to EOF |
 | `--model` | `string` | (none) | Pi provider/model ID for an immutable [per-run profile](/no-mistakes/reference/global-config/#per-run-pi-profiles) |
 | `--effort` | `string` | (none) | Pi reasoning effort for that profile; omitted fields inherit `agent_config.pi` |
-| `--wait`        | `duration` | `8m`    | Maximum time for active-run lookup and run driving before the caller must reattach |
+| `--wait`        | `duration` | `8m`    | Maximum time for active-run lookup, a [`--launch-nonce`](#strict-launch-receipts) start, and run driving before the caller must reattach |
 | `--launch-nonce` | `string` | (none) | Non-secret correlation identifier for a durable pre-drive receipt; requires `--validation-generation` |
 | `--validation-generation` | `string` | (none) | Caller-selected validation generation bound to `--launch-nonce`; requires that flag |
 | `--launch-assertion` | `string` | (none) | Path to a JSON [launch assertion](#launch-assertions) of the expected trusted default-branch commit and effective agent selections; requires `--launch-nonce` |
