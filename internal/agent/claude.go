@@ -143,10 +143,8 @@ func (a *claudeAgent) providerProbe(opts RunOpts) providerProbe {
 			return nil
 		}
 	}
-	for _, arg := range a.extraArgs {
-		if arg == "--settings" || strings.HasPrefix(arg, "--settings=") {
-			return nil
-		}
+	if claudeUserSetSettings(a.extraArgs) {
+		return nil
 	}
 	if !a.settingsHost.leaveRoute(env, opts.CWD, !a.NeutralizesGateInstructions()) {
 		return nil

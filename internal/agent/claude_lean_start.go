@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -76,10 +75,7 @@ func (a *claudeAgent) leanStartArgs(ctx context.Context, opts RunOpts) []string 
 	if !a.isLeanStart {
 		return nil
 	}
-	var args []string
-	if !slices.Contains(a.extraArgs, "--disable-slash-commands") {
-		args = append(args, "--disable-slash-commands")
-	}
+	args := []string{"--disable-slash-commands"}
 	if claudeUserSetSettings(a.extraArgs) {
 		logLeanStart(opts, "plugin start hooks still run, because agent_args_override passes its own --settings")
 		return args
@@ -96,11 +92,7 @@ func (a *claudeAgent) leanStartArgs(ctx context.Context, opts RunOpts) []string 
 	for _, id := range turnedOff {
 		overlay["enabledPlugins"][id] = false
 	}
-	data, err := json.Marshal(overlay)
-	if err != nil {
-		logLeanStart(opts, fmt.Sprintf("plugin start hooks still run: %v", err))
-		return args
-	}
+	data, _ := json.Marshal(overlay)
 	logLeanStart(opts, "turned off for this turn the plugins whose only other part is a start hook: "+strings.Join(turnedOff, ", "))
 	return append(args, "--settings", string(data))
 }

@@ -238,7 +238,6 @@ func TestClaudeAgent_LeanStartArgs(t *testing.T) {
 		wantCommands int
 	}{
 		{name: "turns off the plugin that only starts", cli: fakeClaudePluginCLI{listing: listing, marketplaces: inertMarketplace}, wantArgs: []string{"--disable-slash-commands", "--settings", overlay}, wantLog: "plugin@market", wantCommands: 2},
-		{name: "an operator's own skill flag is not repeated", extraArgs: []string{"--disable-slash-commands"}, cli: fakeClaudePluginCLI{listing: listing, marketplaces: inertMarketplace}, wantArgs: []string{"--settings", overlay}, wantCommands: 2},
 		{name: "an operator's own settings are not replaced", extraArgs: []string{"--settings", "/home/me/gate.json"}, wantArgs: []string{"--disable-slash-commands"}, wantLog: "agent_args_override"},
 		{name: "an operator's own settings in one word", extraArgs: []string{"--settings=/home/me/gate.json"}, wantArgs: []string{"--disable-slash-commands"}, wantLog: "agent_args_override"},
 		{name: "a listing that fails", cli: fakeClaudePluginCLI{listErr: errors.New("unknown command")}, wantArgs: []string{"--disable-slash-commands"}, wantLog: "could not be read", wantCommands: 1},

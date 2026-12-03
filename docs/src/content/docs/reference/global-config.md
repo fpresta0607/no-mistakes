@@ -325,8 +325,10 @@ agent_config:
 
 Each turn then gets `--disable-slash-commands`, which drops every skill and command, the repository's own included.
 Claude Code has no switch for start hooks alone, so no-mistakes reads `claude plugin list --json` and `claude plugin marketplace list --json` before the turn and turns off, for that turn only, each enabled plugin that brings nothing but skills, commands and `SessionStart` hooks, through a `--settings` overlay that sets its `enabledPlugins` entry to false.
-A plugin stays on when its folder, its manifest or its marketplace entry brings anything else: another hook, hooks declared inline in its manifest, an MCP or LSP server, agents, output styles, themes, monitors, executables in `bin/`, workflows, a settings file, or a manifest or entry key no-mistakes does not know.
-It also stays on when any of these cannot be read, and when its id is installed more than once and any install brings more.
+A plugin stays on when its manifest or its marketplace entry brings anything else: hooks for another event, hooks declared inline in its manifest, an MCP or LSP server, agents, or any key no-mistakes does not know.
+Its folder is checked only at the default places Claude Code loads plugin parts from: a hook for any other event in `hooks/hooks.json`, or anything at `agents/`, `output-styles/`, `themes/`, `monitors/`, `bin/`, `workflows/`, `settings.json`, `.mcp.json` or `.lsp.json` keeps it on.
+A part that a later Claude Code release loads from a new default folder is not seen until no-mistakes adds that folder to this list.
+A plugin also stays on when any of these cannot be read, and when its id is installed more than once and any install brings more.
 The step log names the plugins it turned off.
 Every hook that guards tool use still runs: nothing stops hooks as a whole (`--bare`, `--safe-mode` or `disableAllHooks`), and a plugin with any hook but a start hook stays on.
 A plugin turned off is off whole for the turn, so its start hook does nothing else either, such as writing environment for later shell commands through `CLAUDE_ENV_FILE`.

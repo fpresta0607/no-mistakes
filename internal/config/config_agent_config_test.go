@@ -230,8 +230,22 @@ func TestLoadGlobal_AgentConfigLeanStart(t *testing.T) {
 	if Merge(DefaultGlobalConfig(), &RepoConfig{}).AgentLeanStartFor(types.AgentClaude) {
 		t.Fatal("lean_start is on by default")
 	}
-	if !strings.Contains(defaultConfigYAML, "lean_start") {
-		t.Fatal("default config.yaml does not document lean_start")
+	var exampleLines []string
+	for _, line := range strings.Split(defaultConfigYAML, "\n") {
+		if len(exampleLines) == 0 && line != "# agent_config:" {
+			continue
+		}
+		if !strings.HasPrefix(line, "# ") {
+			break
+		}
+		exampleLines = append(exampleLines, strings.TrimPrefix(line, "# "))
+	}
+	example, err := LoadGlobalFromBytes([]byte(strings.Join(exampleLines, "\n")))
+	if err != nil {
+		t.Fatalf("the documented agent_config example does not load: %v", err)
+	}
+	if !Merge(example, &RepoConfig{}).AgentLeanStartFor(types.AgentClaude) {
+		t.Fatalf("the documented agent_config example does not turn lean_start on for claude:\n%s", strings.Join(exampleLines, "\n"))
 	}
 	for _, name := range []string{"codex", "pi", "opencode", "acp:cursor"} {
 		err := loadGlobalConfigError(t, "agent_config:\n  "+name+":\n    lean_start: true\n")
