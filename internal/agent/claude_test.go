@@ -685,6 +685,77 @@ func TestClaudeAgent_LargePromptUsesExactStdinForColdAndResumedRuns(t *testing.T
 	}
 }
 
+// Issue #497: Claude Code waits only 3s for its prompt on stdin. The helper
+// stands in for a CLI that reads stdin at once and gives up when the whole
+// prompt is not already there, so a prompt still being copied in after the
+// child starts fails the turn.
+func TestClaudeAgent_PromptIsWholeOnStdinWhenTheAgentStarts(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("TMP", tempDir)
+	t.Setenv("TEMP", tempDir)
+	t.Setenv("TMPDIR", tempDir)
+	prompt := strings.Repeat("w", 2*1024*1024)
+	t.Setenv("NM_CLAUDE_STDIN_HELPER", "whole-at-launch")
+	t.Setenv("NM_CLAUDE_STDIN_EXPECT_BYTES", strconv.Itoa(len(prompt)))
+
+	_, err := newClaudeStdinHelperAgent(t).runOnce(context.Background(), RunOpts{Prompt: prompt, CWD: t.TempDir()}, nil)
+
+	if err != nil {
+		t.Fatalf("runOnce = %v, want the whole prompt on stdin when the agent starts", err)
+	}
+	left, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatalf("read temp dir: %v", err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("temp dir holds %d entries after the turn, want the prompt file removed", len(left))
+	}
+}
+
+func TestClaudeAgent_ExitBeforeReadingThePromptIsRetriedOnceAsALaunchFailure(t *testing.T) {
+	defer withFastBackoff(t)()
+
+	for _, tc := range []struct {
+		name         string
+		failures     int
+		wantAttempts int
+		wantErr      bool
+	}{
+		{name: "relaunch succeeds", failures: 1, wantAttempts: 2},
+		{name: "relaunch fails too", failures: 2, wantAttempts: 2, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("NM_CLAUDE_STDIN_HELPER", "no-prompt-then-succeed")
+			t.Setenv("NM_CLAUDE_STDIN_COUNT_FILE", filepath.Join(t.TempDir(), "attempts"))
+			t.Setenv("NM_CLAUDE_STDIN_TRANSIENT_REMAIN", strconv.Itoa(tc.failures))
+			attempts := 0
+
+			res, err := newClaudeStdinHelperAgent(t).Run(context.Background(), RunOpts{
+				Prompt:     "fix",
+				CWD:        t.TempDir(),
+				JSONSchema: json.RawMessage(`{"type":"object","required":["ok"]}`),
+				OnAttempt:  func(Attempt) { attempts++ },
+			})
+
+			if attempts != tc.wantAttempts {
+				t.Errorf("attempts = %d, want %d", attempts, tc.wantAttempts)
+			}
+			if !tc.wantErr {
+				if err != nil || res == nil || string(res.Output) != `{"ok":true}` {
+					t.Fatalf("Run = %+v, %v, want the relaunched turn's output", res, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "claude launch failed: it exited before reading its prompt") || !strings.Contains(err.Error(), claudeNoPromptStderr) {
+				t.Fatalf("error = %v, want the launch failure with claude's diagnostic", err)
+			}
+			if !IsTerminalProviderError(err) {
+				t.Errorf("IsTerminalProviderError(%v) = false, want the spent launch retry to refuse a pipeline crash retry", err)
+			}
+		})
+	}
+}
+
 func TestClaudeAgent_EarlyExitWithoutReadingLargeStdinDoesNotLeakGoroutines(t *testing.T) {
 	t.Setenv("NM_CLAUDE_STDIN_HELPER", "exit-early")
 	a := newClaudeStdinHelperAgent(t)
@@ -1378,6 +1449,30 @@ func TestClaudeStdinHelper(t *testing.T) {
 		}
 		emitClaudeHelperResult()
 		return
+	case "whole-at-launch":
+		want, _ := strconv.ParseInt(os.Getenv("NM_CLAUDE_STDIN_EXPECT_BYTES"), 10, 64)
+		if info, err := os.Stdin.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() != want {
+			_, _ = io.WriteString(os.Stderr, claudeNoPromptHelperStderr)
+			os.Exit(1)
+		}
+		if prompt, err := io.ReadAll(os.Stdin); err != nil || int64(len(prompt)) != want {
+			os.Exit(3)
+		}
+		emitClaudeHelperResult()
+		return
+	case "no-prompt-then-succeed":
+		remain, _ := strconv.Atoi(os.Getenv("NM_CLAUDE_STDIN_TRANSIENT_REMAIN"))
+		count := 0
+		if data, err := os.ReadFile(os.Getenv("NM_CLAUDE_STDIN_COUNT_FILE")); err == nil {
+			count, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		}
+		if count < remain {
+			_ = os.WriteFile(os.Getenv("NM_CLAUDE_STDIN_COUNT_FILE"), []byte(strconv.Itoa(count+1)), 0o644)
+			_, _ = io.WriteString(os.Stderr, claudeNoPromptHelperStderr)
+			os.Exit(1)
+		}
+		emitClaudeHelperResult()
+		return
 	case "result-background-result":
 		// Replays issue #1659's captured stream: a result, background work that
 		// holds the session open, a second result once that work ends, then EOF.
@@ -1530,6 +1625,11 @@ func TestClaudeStdinHelper(t *testing.T) {
 		os.Exit(5)
 	}
 }
+
+// claudeNoPromptHelperStderr is what Claude Code wrote on issue #497's failed
+// launch.
+const claudeNoPromptHelperStderr = "Warning: no stdin data received in 3s, proceeding without it. If piping from a slow command, redirect stdin explicitly: < /dev/null to skip, or wait longer.\n" +
+	"Error: Input must be provided either through stdin or as a prompt argument when using --print\n"
 
 func emitClaudeHelperInit() {
 	_, _ = io.WriteString(os.Stdout, `{"type":"system","subtype":"init","session_id":"helper-session"}`+"\n")
