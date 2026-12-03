@@ -495,7 +495,7 @@ Historical findings, failed checks, automatic and manual spending, and the unkno
 Cumulative spending counts the predecessor, its validation-only descendants and linked terminal source-adoption predecessors from the native round ledger.
 A fix round that rechecks a repair turn cut at its agent budget records no selection, so it counts as manual spending from the cut notice on the round before it; any other fix round without a recorded selection still refuses admission.
 Older branch runs outside this linked source lineage are excluded from that ledger; they appear only through the controller policy assertion and the unknown historical source completeness.
-Later changes to the repository's registered path, URLs or default branch, and custody-return bookkeeping on the predecessor, do not change its validation history; the live publication target is verified again at admission.
+Later changes to the repository's registered path, URLs or default branch, and custody-return or custody-recovery bookkeeping on the predecessor (its custody-return stamp and recovered head verification, never its head), do not change its validation history; the live publication target is verified again at admission.
 The output and subsequent status include `authored_validation`, cumulative per-stage spending, zero remaining repair authority and `policy_origin: controller_assertion`.
 This command grants no authority to install the candidate or operate another run.
 
