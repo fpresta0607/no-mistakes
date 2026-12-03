@@ -215,6 +215,12 @@ type GlobalConfig struct {
 	// global-only for the same reason: it decides which credential pool a
 	// run's quota evidence is read from.
 	QuotaProviders map[string]string `yaml:"-"`
+	// LeanStartAgents names the agents whose agent_config entry sets
+	// lean_start, so their gate turns start without the operator's skill list
+	// and the text of plugin start hooks (see agent.Options.LeanStart). It is
+	// global-only like the rest of agent_config, because it describes this
+	// machine's agent setup.
+	LeanStartAgents map[string]bool `yaml:"-"`
 	// ReviewAgents selects independent review-loop harnesses and profiles.
 	// Operator-only: a repository_overrides entry may replace roles for its
 	// remote, but repository config can never select credential/model profiles.
@@ -1029,6 +1035,7 @@ type Config struct {
 	// GlobalConfig.QuotaRouting); no repository layer can set either.
 	QuotaRouting              QuotaRouting
 	QuotaProviders            map[string]string
+	LeanStartAgents           map[string]bool
 	ReviewAgents              map[string]ReviewAgent
 	CITimeout                 time.Duration
 	StepQuietWarning          time.Duration
@@ -1567,6 +1574,12 @@ func (c *Config) QuotaProviderFor(agent types.AgentName) string {
 	return agentSettingFor(c.QuotaProviders, agent)
 }
 
+// AgentLeanStartFor reports whether the agent's agent_config entry sets
+// lean_start.
+func (c *Config) AgentLeanStartFor(agent types.AgentName) bool {
+	return agentSettingFor(c.LeanStartAgents, agent)
+}
+
 // retiredJev names exactly the two retired jev subkeys so a global config
 // that still sets one keeps parsing under the strict known-fields rule. Both
 // are pointers so a set key is distinguishable from an absent one and can be
@@ -1896,9 +1909,10 @@ log_level: info
 #   claude:
 #     model: sonnet
 #     effort: high
-#   claude:
-#     model: sonnet
-#     effort: high
+#     # lean_start starts each gate turn without your skill list and the start
+#     # text of plugins that bring nothing else, while every hook that guards
+#     # tool use still runs (claude only, off by default).
+#     lean_start: true
 #   opencode:
 #     model: openai/gpt-5
 #   # quota_provider names the quota-axi provider id quota-aware routing reads
@@ -2504,38 +2518,47 @@ func agentSettingFor[T any](settings map[string]T, name types.AgentName) T {
 // valid vocabulary rather than decoding into a value no harness accepts.
 // QuotaProvider is the optional quota-axi provider id the quota-aware routing
 // reads this agent's evidence from; it is routing input, never a harness knob,
-// so agentcfg.Profile stays harness-only.
+// so agentcfg.Profile stays harness-only. LeanStart is a launch choice of the
+// claude adapter alone, so it stays out of the profile too.
 type agentProfileRaw struct {
 	Model         string `yaml:"model"`
 	Effort        string `yaml:"effort"`
 	QuotaProvider string `yaml:"quota_provider"`
+	LeanStart     bool   `yaml:"lean_start"`
 }
 
 // parseAgentConfig validates the agent_config map and resolves it to
-// harness-neutral profiles plus the per-agent quota_provider routing map.
-// Every knob is checked against what the named harness can actually express, so
-// an unmappable request fails at load rather than being silently dropped at
-// run time.
-func parseAgentConfig(raw map[string]agentProfileRaw) (map[string]agentcfg.Profile, map[string]string, error) {
+// harness-neutral profiles plus the per-agent quota_provider routing map and
+// the agents that start lean. Every knob is checked against what the named
+// harness can actually express, so an unmappable request fails at load rather
+// than being silently dropped at run time.
+func parseAgentConfig(raw map[string]agentProfileRaw) (map[string]agentcfg.Profile, map[string]string, map[string]bool, error) {
 	profiles := make(map[string]agentcfg.Profile, len(raw))
 	providers := make(map[string]string, len(raw))
+	leanStartAgents := make(map[string]bool, len(raw))
 	for name, entry := range raw {
 		agentName := types.AgentName(name)
 		if !agentcfg.Known(agentName) {
-			return nil, nil, fmt.Errorf("invalid agent name in agent_config: %q (valid: %s, cursor, devin, acp:<target>)", name, strings.Join(agentNamesText(agentcfg.Agents()), ", "))
+			return nil, nil, nil, fmt.Errorf("invalid agent name in agent_config: %q (valid: %s, cursor, devin, acp:<target>)", name, strings.Join(agentNamesText(agentcfg.Agents()), ", "))
 		}
 		effort, err := agentcfg.ParseEffort(entry.Effort)
 		if err != nil {
-			return nil, nil, fmt.Errorf("invalid agent_config.%s: %w", name, err)
+			return nil, nil, nil, fmt.Errorf("invalid agent_config.%s: %w", name, err)
 		}
 		profile := agentcfg.Profile{Model: strings.TrimSpace(entry.Model), Effort: effort}
 		if err := agentcfg.Validate(agentName, profile); err != nil {
-			return nil, nil, fmt.Errorf("invalid agent_config.%s: %w", name, err)
+			return nil, nil, nil, fmt.Errorf("invalid agent_config.%s: %w", name, err)
 		}
 		if provider := strings.TrimSpace(entry.QuotaProvider); provider != "" {
 			providers[name] = provider
 		} else if entry.QuotaProvider != "" {
-			return nil, nil, fmt.Errorf("invalid agent_config.%s: quota_provider must not be blank", name)
+			return nil, nil, nil, fmt.Errorf("invalid agent_config.%s: quota_provider must not be blank", name)
+		}
+		if entry.LeanStart {
+			if agentName != types.AgentClaude {
+				return nil, nil, nil, fmt.Errorf("invalid agent_config.%s: lean_start is supported for claude only", name)
+			}
+			leanStartAgents[name] = true
 		}
 		if profile.IsZero() {
 			continue
@@ -2545,10 +2568,13 @@ func parseAgentConfig(raw map[string]agentProfileRaw) (map[string]agentcfg.Profi
 	if len(providers) == 0 {
 		providers = nil
 	}
-	if len(profiles) == 0 {
-		return nil, providers, nil
+	if len(leanStartAgents) == 0 {
+		leanStartAgents = nil
 	}
-	return profiles, providers, nil
+	if len(profiles) == 0 {
+		return nil, providers, leanStartAgents, nil
+	}
+	return profiles, providers, leanStartAgents, nil
 }
 
 func agentNamesText(names []types.AgentName) []string {
@@ -3025,12 +3051,13 @@ func LoadGlobalFromBytes(data []byte) (*GlobalConfig, error) {
 		cfg.AgentArgsOverride = raw.AgentArgsOverride
 	}
 	if raw.AgentConfig != nil {
-		profiles, providers, err := parseAgentConfig(raw.AgentConfig)
+		profiles, providers, leanStartAgents, err := parseAgentConfig(raw.AgentConfig)
 		if err != nil {
 			return nil, err
 		}
 		cfg.AgentConfig = profiles
 		cfg.QuotaProviders = providers
+		cfg.LeanStartAgents = leanStartAgents
 	}
 	if err := validateReviewAgents(raw.ReviewAgents); err != nil {
 		return nil, err
@@ -4522,6 +4549,7 @@ func merge(global *GlobalConfig, repo *RepoConfig, override *RepositoryOverride)
 		AgentConfig:               global.AgentConfig,
 		QuotaRouting:              global.QuotaRouting,
 		QuotaProviders:            global.QuotaProviders,
+		LeanStartAgents:           global.LeanStartAgents,
 		ReviewAgents:              global.ReviewAgents,
 		CITimeout:                 global.CITimeout,
 		StepQuietWarning:          global.StepQuietWarning,

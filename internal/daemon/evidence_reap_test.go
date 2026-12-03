@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -672,6 +673,96 @@ func TestEvidenceCleanupSharesCountBudgetAcrossRoots(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(root, id, "shot.png")); err != nil {
 					t.Fatalf("kept evidence %s lost: %v", id, err)
 				}
+			}
+		})
+	}
+}
+
+// The evidence root used to be compared with every run directory ever
+// recorded, each comparison a walk of the filesystem, which on a long history
+// under slow disks held admissions minutes past their callers (#563). It is
+// now compared once per placement and still finds every overlap.
+func TestEvidencePlacementConflictComparesEachPlacementOnce(t *testing.T) {
+	for _, test := range []struct {
+		relation      string
+		root          func(placement string, runDirs []string) string
+		wantConflict  bool
+		maxComparison int
+	}{
+		{relation: "separate", root: func(string, []string) string { return t.TempDir() }, maxComparison: 2},
+		{relation: "containing the placement", root: func(placement string, _ []string) string { return filepath.Dir(placement) }, wantConflict: true, maxComparison: 1},
+		{relation: "inside a run", root: func(_ string, runDirs []string) string { return filepath.Join(runDirs[500], "evidence") }, wantConflict: true},
+		{relation: "equal to a run", root: func(_ string, runDirs []string) string { return runDirs[500] }, wantConflict: true},
+		{relation: "beside the runs", root: func(placement string, _ []string) string { return filepath.Join(placement, "evidence") }},
+	} {
+		t.Run(test.relation, func(t *testing.T) {
+			// Arrange
+			placement := filepath.Join(t.TempDir(), "worktrees")
+			if err := os.MkdirAll(placement, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var runDirs []string
+			for index := range 1000 {
+				runDirs = append(runDirs, filepath.Join(placement, fmt.Sprintf("run-%04d", index)))
+			}
+			root := test.root(placement, runDirs)
+			comparisons := 0
+			original := evidencePlacementContains
+			evidencePlacementContains = func(dir, path string) bool {
+				comparisons++
+				return original(dir, path)
+			}
+			t.Cleanup(func() { evidencePlacementContains = original })
+
+			// Act
+			conflict := evidencePlacementConflict(root, evidencePlacements{runDirs: runDirs})
+
+			// Assert
+			if (conflict != "") != test.wantConflict {
+				t.Fatalf("conflict = %q for an evidence root %s, want a conflict: %v", conflict, test.relation, test.wantConflict)
+			}
+			if test.maxComparison > 0 && comparisons > test.maxComparison {
+				t.Fatalf("checking 1000 runs in one placement made %d filesystem comparisons, want at most %d", comparisons, test.maxComparison)
+			}
+		})
+	}
+}
+
+// A configured placement that is a symlink was compared through its lexical
+// parent, which does not contain the symlink's target, so an evidence root
+// inside that target was accepted inside the worktree placement. Configured
+// placements are compared one by one again, following the symlink (#563).
+func TestPinRunEvidenceDirAvoidsASymlinkedConfiguredPlacement(t *testing.T) {
+	for _, entry := range []string{"worktree root", "checkout"} {
+		t.Run(entry, func(t *testing.T) {
+			// Arrange
+			f := newEvidenceFixture(t)
+			target := filepath.Join(t.TempDir(), "worktrees")
+			evidence := filepath.Join(target, "evidence")
+			if err := os.MkdirAll(evidence, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			alias := filepath.Join(t.TempDir(), "alias")
+			if err := os.Symlink(target, alias); err != nil {
+				t.Skipf("symlink unavailable: %v", err)
+			}
+			global := &config.GlobalConfig{EvidenceDir: evidence, WorktreeRoots: map[string]string{f.repo.WorkingPath: alias}}
+			if entry == "checkout" {
+				global.WorktreeRoots = map[string]string{alias: t.TempDir()}
+			}
+			run, err := f.db.InsertRun(f.repo.ID, "new", "head", "base")
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := &RunManager{db: f.db, paths: f.p}
+
+			// Act
+			err = m.pinRunEvidenceDir(run, global)
+
+			// Assert
+			want := filepath.Join(f.p.EvidenceDir(), run.ID)
+			if err != nil || run.EvidencePath() != want {
+				t.Fatalf("evidence pin under a symlinked %s = (%q, %v), want the default %q", entry, run.EvidencePath(), err, want)
 			}
 		})
 	}

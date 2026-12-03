@@ -63,7 +63,7 @@ func TestClaudeAgent_SuccessWithOnlyAToolchainTelemetryHelperLeftCompletes(t *te
 				Desktop:                  desktop.Name(),
 				JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
 				RequireCompletedChildren: true,
-			})
+			}, nil)
 
 			if tc.wantResult {
 				if err != nil {

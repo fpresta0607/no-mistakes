@@ -70,28 +70,57 @@ func TestAuthoredValidationAdmissionWaitsNoLongerThanItsWait(t *testing.T) {
 	}
 }
 
+// An admission with no reply used to end on the elapsed wait alone, so the
+// caller polled status for minutes to learn whether its run existed (#563).
+// The wait now says whether the admission made its run.
 func TestAuthoredValidationAdmissionWithNoReplyReportsTheElapsedWait(t *testing.T) {
-	// Arrange
-	fixture := newAxiTimeoutFixture(t, axiTimeoutOpts{validateAuthored: func(ctx context.Context, _ json.RawMessage) (interface{}, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}})
-	admissionFile := writeAxiTimeoutAdmissionFile(t, fixture)
+	for _, test := range []struct {
+		name    string
+		isChild bool
+		want    string
+	}{
+		{name: "no child", want: "no run exists for this admission, and repeating the same admission never creates a second run"},
+		{name: "child", isChild: true, want: "its run child-run exists"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Arrange
+			var predecessorID string
+			fixture := newAxiTimeoutFixture(t, axiTimeoutOpts{
+				validateAuthored: func(ctx context.Context, _ json.RawMessage) (interface{}, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				},
+				runsForHead: func(context.Context, json.RawMessage) (interface{}, error) {
+					runs := []ipc.RunInfo{{ID: predecessorID}}
+					if test.isChild {
+						runs = append(runs, ipc.RunInfo{ID: "child-run", AuthoredValidation: &authoredvalidation.Family{PredecessorID: predecessorID}})
+					}
+					return &ipc.GetRunsResult{Runs: runs}, nil
+				},
+			})
+			admissionFile := writeAxiTimeoutAdmissionFile(t, fixture)
+			request, err := authoredvalidation.Read(admissionFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			predecessorID = request.PredecessorID
 
-	// Act
-	output, err := executeCmd("axi", "validate-authored", "--admission-file", admissionFile, "--wait", "1s")
+			// Act
+			output, err := executeCmd("axi", "validate-authored", "--admission-file", admissionFile, "--wait", "1s")
 
-	// Assert
-	if err == nil || strings.Contains(output, "authored admission refused") {
-		t.Fatalf("an admission with no reply within --wait was not reported as an elapsed wait: %v\n%s", err, output)
-	}
-	for _, want := range []string{"wait of 1s elapsed while waiting for the authored admission", "no-mistakes axi status"} {
-		if !strings.Contains(output, want) {
-			t.Fatalf("output lacks %q:\n%s", want, output)
-		}
-	}
-	if strings.Contains(output, "driving the run") {
-		t.Fatalf("an admission with no reply claims a run was being driven:\n%s", output)
+			// Assert
+			if err == nil || strings.Contains(output, "authored admission refused") {
+				t.Fatalf("an admission with no reply within --wait was not reported as an elapsed wait: %v\n%s", err, output)
+			}
+			for _, want := range []string{"wait of 1s elapsed while waiting for the authored admission", "no-mistakes axi status", test.want} {
+				if !strings.Contains(output, want) {
+					t.Fatalf("output lacks %q:\n%s", want, output)
+				}
+			}
+			if strings.Contains(output, "driving the run") {
+				t.Fatalf("an admission with no reply claims a run was being driven:\n%s", output)
+			}
+		})
 	}
 }
 

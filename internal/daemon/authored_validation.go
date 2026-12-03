@@ -53,11 +53,6 @@ var authoredRegisteredSourceURL = func(ctx context.Context, workingPath, upstrea
 // ran (#509). It is a variable so a test can spend it without waiting minutes.
 var authoredStageTimeout = 2 * time.Minute
 
-// authoredReplyMargin is how long before its client's own deadline an authored
-// admission gives up, so the refusal that names the stage reaches the client
-// instead of a reply nobody reads (#249).
-const authoredReplyMargin = time.Second
-
 func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAuthoredParams, operator int) (*ipc.ValidateAuthoredResult, error) {
 	request := params.Request
 	if len(request.SourceAnchors) == 0 {
@@ -73,12 +68,9 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 	// authoredStageTimeout bounds each stage. Each stage is named as it starts,
 	// so an admission that runs out of time reports where the time went instead
 	// of naming whichever call happened to check the deadline next.
-	admissionCtx := ctx
-	if clientDeadline, ok := ipc.RequestDeadline(ctx); ok {
-		var cancelAdmission context.CancelFunc
-		admissionCtx, cancelAdmission = context.WithDeadline(ctx, clientDeadline.Add(-authoredReplyMargin))
-		defer cancelAdmission()
-	}
+	admissionCtx, cancelAdmission := admissionContext(ctx)
+	defer cancelAdmission()
+	endUnderWay := m.underWay.begin(authoredUnderWayKey(request.PredecessorID))
 	admissionStart := time.Now()
 	var stageNames []string
 	var stageStarts []time.Time
@@ -115,6 +107,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 	enterStage("waiting for the branch lock and the run manager")
 	var result *ipc.ValidateAuthoredResult
 	_, err := m.withBranchLockContext(ctx, request.RepoID, request.Branch, func() (_ string, err error) {
+		defer endUnderWay()
 		enterStage("reading the predecessor")
 		if m.shuttingDown.Load() {
 			return "", fmt.Errorf("daemon is shutting down")
@@ -467,6 +460,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		isScheduled, result.Started = true, true
 		return child.ID, nil
 	})
+	endUnderWay()
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		limit, stage, ranOut := fmt.Sprintf("its %s stage budget", authoredStageTimeout), len(stageStarts)-1, time.Now()
 		if deadline, hasDeadline := admissionCtx.Deadline(); hasDeadline && admissionCtx.Err() != nil {
@@ -477,7 +471,17 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 				stage--
 			}
 		}
-		return nil, fmt.Errorf("authored admission ran out of %s while %s (%s into that stage, %s into the admission; stages: %s): %w", limit, stageNames[stage], ranOut.Sub(stageStarts[stage]).Round(time.Millisecond), ranOut.Sub(admissionStart).Round(time.Millisecond), stageTimes(), err)
+		// The deadline alone does not say whether the child was accepted, so the
+		// refusal says it, and the caller need not poll status to learn (#563).
+		outcome := "no run exists for this admission, and repeating the same admission never creates a second run"
+		if event, lookupErr := m.db.GetValidationAdmission(request.PredecessorID); lookupErr != nil {
+			outcome = fmt.Sprintf("whether it created a run is unknown: %v", lookupErr)
+		} else if event != nil {
+			outcome = fmt.Sprintf("its run %s exists", event.ChildID)
+		} else if m.underWay.count(authoredUnderWayKey(request.PredecessorID)) > 0 {
+			outcome = "no run exists for this admission yet, but another admission of the same predecessor is still under way and may create it"
+		}
+		return nil, fmt.Errorf("authored admission ran out of %s while %s (%s into that stage, %s into the admission; stages: %s): %w; %s", limit, stageNames[stage], ranOut.Sub(stageStarts[stage]).Round(time.Millisecond), ranOut.Sub(admissionStart).Round(time.Millisecond), stageTimes(), err, outcome)
 	}
 	if err == nil {
 		slog.Info("authored admission", "predecessor_id", request.PredecessorID, "run_id", result.Receipt.RunID, "started", result.Started, "elapsed", time.Since(admissionStart).Round(time.Millisecond), "stages", stageTimes())
