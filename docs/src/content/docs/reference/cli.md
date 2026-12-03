@@ -353,6 +353,11 @@ The first successful receipt claim returns `created`; subsequent matching claims
 A conflicting submitted head, validation generation, intent, or [pinned Pi profile](/no-mistakes/reference/global-config/#per-run-pi-profiles) is refused.
 A different nonce creates a distinct run rather than reattaching to a same-head run; both post-receive creation and the up-to-date-push fallback follow this contract.
 A launch whose caller stopped waiting before it cancelled an active run or created its own stops there and records nothing, so a retry with the same nonce creates the one run; a launch already past that point finishes, and the retry reattaches to its run.
+When the gate push does not create the run, the command asks the daemon to start it and waits for the reply for at most 15 minutes of `--wait`.
+The daemon stops such a start one second before that deadline if it has not yet cancelled or created anything, and its refusal says that no run exists for the nonce.
+A refusal from a start the daemon has begun says whether a run exists for its nonce.
+If no reply arrives at all, the command reads the nonce's run on a fresh connection: it continues with that run when one exists, and otherwise reports that none exists.
+A retry with the same nonce never creates a second run.
 The up-to-date-push fallback preserves the latest same-head run's PR URL unless its recorded PR state is closed or merged, including when an explicit `--base-branch` retargets that PR.
 An explicit `--base-branch` is persisted on creation and must match the stored per-run base on replay; omitting it on replay preserves the stored base.
 A supplied `--pr-title` or `--pr-body-file` is bound the same way: a replay must supply the same text as the run, or none when the run has none.
@@ -500,8 +505,8 @@ Each stage of the admission has its own two-minute budget, from waiting for the 
 A wait for a branch or the run bookkeeping that another run holds, or a Git call that hangs, ends at its stage's budget instead of after the holder or the call finishes.
 The command returns within `--wait`: the admission waits for at most 15 minutes of it, and driving the accepted child uses what is left.
 The daemon gives up one second before the caller's own deadline, so the refusal reaches the caller.
-If `--wait` elapses before the daemon replies, the command reports that the wait elapsed while waiting for the authored admission, not while driving a run, and points to `no-mistakes axi status`.
-A refusal at a budget or deadline names the stage that spent the time, how long the admission had run, and how long each stage before it took.
+If `--wait` elapses before the daemon replies, the command reports that the wait elapsed while waiting for the authored admission, not while driving a run, says whether the admission's run exists, and points to `no-mistakes axi status`.
+A refusal at a budget or deadline names the stage that spent the time, how long the admission had run, and how long each stage before it took, and says whether the admission's run exists.
 A failed read of the gate's origin URL or the registered repository URL is reported as that read's own error with its stage, never as a repository mismatch.
 The daemon log records each admission's stage times when it succeeds.
 A fresh accepted admission schedules its child for execution.

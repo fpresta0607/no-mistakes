@@ -1278,7 +1278,12 @@ func (m *RunManager) startFreshLaunch(ctx context.Context, repo *db.Repo, branch
 	persistedIntent := intent
 	requestDigest := digestIntent(persistedIntent)
 	var receipt ipc.LaunchReceipt
-	_, err = m.withBranchLock(repo.ID, branch, func() (string, error) {
+	// The wait for the branch, like every check before the launch commits, ends
+	// at its caller's deadline, so a launch queued behind a slow one is refused
+	// while its caller still listens (#563).
+	lockCtx, stopLockWait := admissionContext(ctx)
+	defer stopLockWait()
+	_, err = m.withBranchLockContext(lockCtx, repo.ID, branch, func() (string, error) {
 		existing, err := m.db.GetRunByLaunchNonce(repo.ID, branch, launchNonce)
 		if err != nil {
 			return "", err
@@ -1397,9 +1402,23 @@ func (m *RunManager) startFreshLaunch(ctx context.Context, repo *db.Repo, branch
 		return runID, nil
 	})
 	if err != nil {
-		return ipc.LaunchReceipt{}, err
+		return ipc.LaunchReceipt{}, m.launchOutcome(repo.ID, branch, launchNonce, err)
 	}
 	return receipt, nil
+}
+
+// launchOutcome adds to a refused launch whether a run is bound to its nonce,
+// so its caller knows without polling status whether the run exists (#563).
+func (m *RunManager) launchOutcome(repoID, branch, launchNonce string, err error) error {
+	run, lookupErr := m.db.GetRunByLaunchNonce(repoID, branch, launchNonce)
+	switch {
+	case lookupErr != nil:
+		return errors.Join(err, fmt.Errorf("read whether launch nonce %q has a run: %w", launchNonce, lookupErr))
+	case run == nil:
+		return fmt.Errorf("%w; no run exists for launch nonce %q, and a retry with the same nonce never creates a second run", err, launchNonce)
+	default:
+		return fmt.Errorf("%w; run %s exists for launch nonce %q", err, run.ID, launchNonce)
+	}
 }
 
 func normalizeRunPRBaseBranch(prBaseBranch string) (string, error) {
@@ -1957,7 +1976,19 @@ func lockContext(ctx context.Context, mu *sync.Mutex) error {
 // the repository/branch lock. Proof fields are empty for ordinary launches,
 // and retry is nil for every run that does not continue a failed one.
 func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *db.Repo, branch, headSHA, baseSHA, trigger string, skipSteps []types.StepName, intent, source, launchNonce, validationGeneration, intentDigest, prBaseBranch string, omitIntent bool, inheritedPRURL, planID string, closingIssues, testOutputDirs []string, agentEnv map[string]string, prText db.RunPRText, expected *launchassert.Expectation, retry *retryLaunch, profiles ...*agentcfg.PiProfile) (string, error) {
-	if err := m.refuseUnlinkedValidation(ctx, repo.ID, branch); err != nil {
+	// Every check before the launch commits runs under admitCtx, which ends at
+	// its caller's reply deadline: a slow fetch or config read then ends in a
+	// refusal the caller reads, not in a start that waits on past its caller
+	// and is dropped once the caller has gone (#563). A plain push is never
+	// stopped, so it is never bounded either.
+	isPlainPush := trigger == "push" && launchNonce == ""
+	admitCtx := ctx
+	if !isPlainPush {
+		var stopAdmission context.CancelFunc
+		admitCtx, stopAdmission = admissionContext(ctx)
+		defer stopAdmission()
+	}
+	if err := m.refuseUnlinkedValidation(admitCtx, repo.ID, branch); err != nil {
 		return "", err
 	}
 	sequence := m.reserveAdmission()
@@ -1976,7 +2007,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 		trackStartFailure("daemon_shutdown")
 		return "", fmt.Errorf("daemon is shutting down")
 	}
-	if err := m.refuseCIRepairReplacement(ctx, repo.ID, branch); err != nil {
+	if err := m.refuseCIRepairReplacement(admitCtx, repo.ID, branch); err != nil {
 		return "", err
 	}
 	if m.restartPending() {
@@ -1991,7 +2022,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	}
 	// The CLI admitted these before its push, but the push options and IPC are
 	// a boundary a request can cross without that CLI.
-	testOutputDirs, testOutputDirsErr := testoutputdirs.Validate(ctx, testOutputDirs, repo.WorkingPath, m.paths)
+	testOutputDirs, testOutputDirsErr := testoutputdirs.Validate(admitCtx, testOutputDirs, repo.WorkingPath, m.paths)
 	if testOutputDirsErr != nil {
 		trackStartFailure("invalid_test_output_dirs")
 		return "", testOutputDirsErr
@@ -2016,7 +2047,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	// the exact prior repo value and continue when discovery, validation, or the
 	// atomic database replacement fails. The reason is deliberately bounded and
 	// URL-free so neither credentials nor sensitive remote material reach logs.
-	if refreshed, _, refreshErr := gate.RefreshRepoURLs(ctx, m.db, repo); refreshErr != nil {
+	if refreshed, _, refreshErr := gate.RefreshRepoURLs(admitCtx, m.db, repo); refreshErr != nil {
 		slog.Warn("repository URL refresh skipped; continuing with existing registration", "repo_id", repo.ID, "reason", gate.ReasonForRefreshFailure(refreshErr))
 	} else {
 		repo = refreshed
@@ -2049,10 +2080,10 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	trustedFetchAttempted := false
 	if globalCfgErr == nil {
 		check := globalCfg.Intent.Check
-		trustedSHA, trustedFetchErr = fetchIntentTrustedDefaultBranchSHA(ctx, m.paths.RepoDir(repo.ID), repo, "intent check")
+		trustedSHA, trustedFetchErr = fetchIntentTrustedDefaultBranchSHA(admitCtx, m.paths.RepoDir(repo.ID), repo, "intent check")
 		trustedFetchAttempted = true
 		if trustedFetchErr == nil {
-			check, err = m.effectiveIntentCheckBeforeRun(ctx, repo, globalCfg, trustedSHA)
+			check, err = m.effectiveIntentCheckBeforeRun(admitCtx, repo, globalCfg, trustedSHA)
 			if err != nil {
 				trackStartFailure("intent_check_config")
 				return "", err
@@ -2105,7 +2136,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 			return "", err
 		}
 		if expected == nil {
-			if err := m.validatePiProfileAgentsBeforeCancel(ctx, repo, headSHA, globalCfg); err != nil {
+			if err := m.validatePiProfileAgentsBeforeCancel(admitCtx, repo, headSHA, globalCfg); err != nil {
 				trackStartFailure("invalid_pi_profile")
 				return "", err
 			}
@@ -2140,18 +2171,18 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 			return "", fmt.Errorf("load global config: %w", globalCfgErr)
 		}
 		gateDir := m.paths.RepoDir(repo.ID)
-		trustedSHA, err := fetchTrustedDefaultBranchSHA(ctx, gateDir, repo, "launch assertion")
+		trustedSHA, err := fetchTrustedDefaultBranchSHA(admitCtx, gateDir, repo, "launch assertion")
 		if err != nil {
 			trackStartFailure("trusted_config_unreadable")
 			return "", fmt.Errorf("launch assertion trusted config: %w", err)
 		}
-		repoCfg, err := loadRepoConfigAtSHA(ctx, gateDir, headSHA, "launch assertion")
+		repoCfg, err := loadRepoConfigAtSHA(admitCtx, gateDir, headSHA, "launch assertion")
 		if err != nil {
 			trackStartFailure("load_repo_config")
 			return "", fmt.Errorf("load pushed repo config: %w", err)
 		}
 		var stage string
-		cfg, _, stage, err = m.loadRunConfig(ctx, repo, globalCfg, repoCfg, gateDir, trustedSHA, "", branch, pin)
+		cfg, _, stage, err = m.loadRunConfig(admitCtx, repo, globalCfg, repoCfg, gateDir, trustedSHA, "", branch, pin)
 		if err != nil {
 			trackStartFailure(stage)
 			return "", err
@@ -2160,7 +2191,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 			trackStartFailure("launch_assertion")
 			return "", err
 		}
-		roleConfigs, launchProof, err = prepareLaunchAssertion(ctx, expected, cfg, exec.LookPath)
+		roleConfigs, launchProof, err = prepareLaunchAssertion(admitCtx, expected, cfg, exec.LookPath)
 		if err != nil {
 			trackStartFailure("launch_assertion")
 			return "", err
@@ -2171,11 +2202,17 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	// already gave up gets no superseded run and no new one it cannot learn
 	// of (#249). Past here the launch finishes even if its client goes, so a
 	// retry with the same launch nonce finds the whole run. A plain push is
-	// never retried by its hook, so it still creates its run.
-	isPlainPush := trigger == "push" && launchNonce == ""
+	// never retried by its hook, so it still creates its run. A launch that
+	// gets here after its caller's deadline stops too, with a refusal its
+	// caller still reads, so none starts once its caller can no longer hear
+	// of it (#563).
 	if !isPlainPush && ipc.ClientGone(ctx) {
 		trackStartFailure("client_gone")
 		return "", errAdmissionClientGone
+	}
+	if admitCtx.Err() != nil {
+		trackStartFailure("caller_deadline")
+		return "", errAdmissionDeadline
 	}
 
 	// Cancel any active run only after an asserted launch has proved its source

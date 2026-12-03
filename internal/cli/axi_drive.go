@@ -542,7 +542,7 @@ func runAxiRunWithPRText(cmd *cobra.Command, autoYes bool, skipSteps []types.Ste
 		}
 		var err error
 		if launchNonce != "" {
-			launchReceipt, err = triggerProofRun(ctx, env, branch, headSHA, skipSteps, intent, baseBranch, omitIntent, launchNonce, validationGeneration, planID, closesIssues, testOutputDirs, agentEnv, expected, prText, profile)
+			launchReceipt, err = triggerProofRun(driveCtx, env, branch, headSHA, skipSteps, intent, baseBranch, omitIntent, launchNonce, validationGeneration, planID, closesIssues, testOutputDirs, agentEnv, expected, prText, profile)
 			if err == nil {
 				runID = launchReceipt.RunID
 			}
@@ -1106,18 +1106,50 @@ func triggerProofRun(ctx context.Context, env *axiEnv, branch, headSHA string, s
 		return receipt, nil
 	}
 	var result ipc.StartFreshRunResult
-	if err := env.client.Call(ipc.MethodStartFreshRun, &ipc.StartFreshRunParams{
+	if err := env.client.CallWithContext(ctx, ipc.MethodStartFreshRun, &ipc.StartFreshRunParams{
 		LaunchAssertion: expected,
 		RepoID:          env.repo.ID, Branch: branch, HeadSHA: headSHA, SkipSteps: skipSteps,
 		Intent: intent, LaunchNonce: launchNonce, ValidationGeneration: validationGeneration, PRBaseBranch: baseBranch, OmitIntent: omitIntent, PiProfile: profile, VerificationPlanID: planID,
 		ClosingIssueRefs: closesIssues, TestOutputDirs: testOutputDirs, AgentEnv: agentEnv, PRTitle: prText.Title, PRBody: prText.Body,
-	}, &result); err != nil {
-		return nil, fmt.Errorf("start fresh run: %w", err)
+	}, &result, ipc.StartFreshRunTimeout); err != nil {
+		if !ipc.IsCallTimeout(err) && !errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("start fresh run: %w", err)
+		}
+		client, receipt, err := claimUnansweredLaunch(env.p.Socket(), launchNonce, err, func(client *ipc.Client) (*ipc.LaunchReceipt, error) {
+			return claimLaunchReceipt(client, env.repo.ID, branch, launchNonce, headSHA, validationGeneration, digestLaunchIntent(intent), baseBranch, omitIntent, expected, prText, profile)
+		})
+		if err != nil {
+			return nil, fmt.Errorf("start fresh run: %w", err)
+		}
+		env.client.Close()
+		env.client = client
+		return receipt, nil
 	}
 	if err := result.Receipt.LaunchAssertionProof.Check(expected); err != nil {
 		return nil, err
 	}
 	return &result.Receipt, nil
+}
+
+// claimUnansweredLaunch reads whether a start that got no reply made its run,
+// so the caller learns it without polling status (#563). It reads on a
+// connection of its own, because the first still owes the start's reply, and
+// returns that connection with the run's receipt when the run exists.
+func claimUnansweredLaunch(socket, launchNonce string, startErr error, claim func(*ipc.Client) (*ipc.LaunchReceipt, error)) (*ipc.Client, *ipc.LaunchReceipt, error) {
+	client, err := ipc.Dial(socket)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w; whether it created a run is unknown, because the daemon could not be reached again: %v", startErr, err)
+	}
+	receipt, err := claim(client)
+	if err != nil {
+		client.Close()
+		return nil, nil, fmt.Errorf("%w; whether it created a run is unknown: %v", startErr, err)
+	}
+	if receipt == nil {
+		client.Close()
+		return nil, nil, fmt.Errorf("%w; no run exists for launch nonce %q, and re-running this command with the same --launch-nonce never creates a second run", startErr, launchNonce)
+	}
+	return client, receipt, nil
 }
 
 func waitForLaunchReceipt(ctx context.Context, client *ipc.Client, repoID, branch, launchNonce, submittedHeadSHA, validationGeneration, intent, baseBranch string, omitIntent bool, prText db.RunPRText, timeout time.Duration, expected *launchassert.Expectation, profiles ...*agentcfg.PiProfile) (*ipc.LaunchReceipt, error) {

@@ -87,10 +87,42 @@ func evidenceWorktreePaths(p *paths.Paths, global *config.GlobalConfig, d *db.DB
 	return dirs, nil
 }
 
+// evidencePlacementContains is worktrees.Contains, a variable so a test can
+// count the filesystem comparisons a placement check makes.
+var evidencePlacementContains = worktrees.Contains
+
+// evidencePlacementConflict returns a worktree path that root overlaps, or "".
+// worktreePaths holds every run directory ever recorded, and each comparison
+// resolves paths on the filesystem, so comparing them one by one cost minutes
+// on a long history under slow disks and held admissions past their callers
+// (#563). Paths are compared by parent instead: root overlaps a path only if
+// it contains that path's parent or lies within it, so one comparison settles
+// a parent, and only a root inside a parent compares that parent's paths.
 func evidencePlacementConflict(root string, worktreePaths []string) string {
+	var parents []string
+	byParent := map[string][]string{}
 	for _, dir := range worktreePaths {
-		if dir != "" && (worktrees.Contains(dir, root) || worktrees.Contains(root, dir)) {
-			return dir
+		if dir == "" {
+			continue
+		}
+		parent := filepath.Dir(dir)
+		if _, seen := byParent[parent]; !seen {
+			parents = append(parents, parent)
+		}
+		byParent[parent] = append(byParent[parent], dir)
+	}
+	for _, parent := range parents {
+		dirs := byParent[parent]
+		if evidencePlacementContains(root, parent) {
+			return dirs[0]
+		}
+		if !evidencePlacementContains(parent, root) {
+			continue
+		}
+		for _, dir := range dirs {
+			if evidencePlacementContains(dir, root) || evidencePlacementContains(root, dir) {
+				return dir
+			}
 		}
 	}
 	return ""

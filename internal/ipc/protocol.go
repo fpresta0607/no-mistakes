@@ -3,6 +3,7 @@ package ipc
 import (
 	"encoding/json"
 	"sync/atomic"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 	"github.com/kunchenguid/no-mistakes/internal/authoredvalidation"
@@ -207,6 +208,14 @@ type PushReceivedParams struct {
 	PRTitle string `json:"pr_title,omitempty"`
 	PRBody  string `json:"pr_body,omitempty"`
 }
+
+// StartFreshRunTimeout is the longest a client waits for a fresh start. On a
+// busy daemon the fetches and config reads before a start commits have taken
+// minutes, and a client that gave up after 30 seconds left the start to be
+// dropped (#563). The daemon stops a start that has not committed one second
+// before its client's deadline and says so, and axi run waits for the earlier
+// of this and its --wait.
+const StartFreshRunTimeout = 15 * time.Minute
 
 // StartFreshRunParams requests a nonce-bound fresh launch for one exact gate
 // branch head. The daemon checks the gate while holding the branch lock, so a
