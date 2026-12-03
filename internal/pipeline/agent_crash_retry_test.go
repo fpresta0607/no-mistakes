@@ -15,6 +15,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+	"github.com/kunchenguid/no-mistakes/internal/testwait"
 	"github.com/kunchenguid/no-mistakes/internal/types"
 )
 
@@ -757,7 +758,11 @@ func TestExecutor_AgentCrashRetryUsesGeneratedDefaultConfig(t *testing.T) {
 	}
 }
 
+// Only the hanging first attempt runs under the short configured budget; the
+// retry gets a bound no runner reaches, so the retry rule, not the runner's
+// speed, decides the outcome (issue #501).
 func TestExecutor_AgentCrashRetryHang(t *testing.T) {
+	const hangBudget = 100 * time.Millisecond
 	for _, configured := range []bool{false, true} {
 		t.Run(map[bool]string{false: "default budget", true: "operator budget"}[configured], func(t *testing.T) {
 			t.Parallel()
@@ -779,13 +784,18 @@ func TestExecutor_AgentCrashRetryHang(t *testing.T) {
 					<-ctx.Done() // the invocation's own cancellation proves the hang ended
 					return nil, ctx.Err()
 				}
+				time.Sleep(2 * hangBudget) // a loaded runner's retry outlasts the hang's budget
 				return &agent.Result{}, nil
 			}}
 			step := &adaptiveCallStep{name: types.StepTest, fn: func(sctx *StepContext) (*StepOutcome, error) {
-				_, err := sctx.RunAgent(agent.RunOpts{})
+				if calls == 0 {
+					_, err := sctx.RunAgent(agent.RunOpts{})
+					return &StepOutcome{}, err
+				}
+				_, err := sctx.RunAgentBudget(sctx.Ctx, testwait.Timeout, 0, nil, agent.RunOpts{})
 				return &StepOutcome{}, err
 			}}
-			cfg := &config.Config{AgentCrashRetries: 1, AgentTimeout: time.Second, AgentTimeoutsConfigured: configured}
+			cfg := &config.Config{AgentCrashRetries: 1, AgentTimeout: hangBudget, AgentTimeoutsConfigured: configured}
 			executor := NewExecutor(database, p, cfg, ag, []Step{step}, nil)
 			err = executor.Execute(context.Background(), run, repo, work)
 			if (err != nil) != configured || calls != 2-boolInt(configured) {
@@ -802,7 +812,11 @@ func TestExecutor_AgentCrashRetryHang(t *testing.T) {
 // A repository that only tightens review.agent_timeout configured a budget for
 // Review alone: a Review budget cut is a deliberate stop and is not retried,
 // while Document, Lint, and Test keep the retry their untouched budgets earn.
+// Only the hanging first attempt runs under the short configured budget; the
+// retry gets a bound no runner reaches, so the retry rule, not the runner's
+// speed, decides the outcome (issue #501).
 func TestExecutor_AgentCrashRetryRepoReviewTimeoutScopedToReview(t *testing.T) {
+	const hangBudget = 100 * time.Millisecond
 	for _, stepName := range []types.StepName{types.StepReview, types.StepDocument, types.StepLint, types.StepTest} {
 		t.Run(string(stepName), func(t *testing.T) {
 			t.Parallel()
@@ -824,13 +838,18 @@ func TestExecutor_AgentCrashRetryRepoReviewTimeoutScopedToReview(t *testing.T) {
 					<-ctx.Done()
 					return nil, ctx.Err()
 				}
+				time.Sleep(2 * hangBudget) // a loaded runner's retry outlasts the hang's budget
 				return &agent.Result{}, nil
 			}}
 			step := &adaptiveCallStep{name: stepName, fn: func(sctx *StepContext) (*StepOutcome, error) {
-				_, err := sctx.RunAgent(agent.RunOpts{})
+				if calls == 0 {
+					_, err := sctx.RunAgent(agent.RunOpts{})
+					return &StepOutcome{}, err
+				}
+				_, err := sctx.RunAgentBudget(sctx.Ctx, testwait.Timeout, 0, nil, agent.RunOpts{})
 				return &StepOutcome{}, err
 			}}
-			cfg := &config.Config{AgentCrashRetries: 1, AgentTimeout: time.Second, ReviewAgentTimeoutTightened: true}
+			cfg := &config.Config{AgentCrashRetries: 1, AgentTimeout: hangBudget, ReviewAgentTimeoutTightened: true}
 			if !cfg.AgentTimeoutConfiguredFor(types.StepReview) || cfg.AgentTimeoutConfiguredFor(types.StepDocument) {
 				t.Fatalf("a tightened review timeout must be configured for Review only")
 			}
