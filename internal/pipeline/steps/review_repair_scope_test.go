@@ -179,7 +179,6 @@ func TestRepairRoundScopeSplitRestatesTheSummaryOfWhatItMoved(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workDir, "a.go"), []byte(numberedLines(3)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	scope := &repairRoundScope{workDir: workDir, tracked: map[string]bool{"a.go": true}}
 	moved := Finding{File: "a.go", Line: 3, Description: "d", Action: types.ActionAutoFix}
 	blocked := Finding{Description: "no anchor", Action: types.ActionAutoFix}
 	cases := []struct {
@@ -194,6 +193,9 @@ func TestRepairRoundScopeSplitRestatesTheSummaryOfWhatItMoved(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			// split records closed verdicts on its scope, so a scope shared
+			// across parallel subtests races (#484).
+			scope := &repairRoundScope{workDir: workDir, tracked: map[string]bool{"a.go": true}}
 			findings := Findings{Items: tc.items, Summary: "1 error: must not merge"}
 
 			scope.split(func(string) {}, &findings)
