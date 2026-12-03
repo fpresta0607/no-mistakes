@@ -90,7 +90,7 @@ func readValidationHistory(tx *sql.Tx, runID string) ([]ValidationHistoryEntry, 
 				return nil, fmt.Errorf("authored child source or launch provenance changed")
 			}
 			original, err := readTerminalSnapshot(tx, admission.Snapshot.Run.ID)
-			if err != nil || !reflect.DeepEqual(original, &admission.Snapshot) {
+			if err != nil || !reflect.DeepEqual(original.withoutCustodyRecovery(), admission.Snapshot.withoutCustodyRecovery()) {
 				return nil, fmt.Errorf("immutable validation predecessor history changed")
 			}
 			runID = original.Run.ID
