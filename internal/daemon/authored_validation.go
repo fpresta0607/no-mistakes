@@ -287,7 +287,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		if safeurl.Redact(sourceURLs[0]) != repo.UpstreamURL && safeurl.Redact(sourceURLs[0]) != safeurl.Redact(registeredSource) {
 			return "", fmt.Errorf("trusted source repository differs from the registered repository")
 		}
-		trustedRef := fmt.Sprintf("refs/no-mistakes/authored-trusted/%d-%d", os.Getpid(), time.Now().UnixNano())
+		trustedRef := git.PrivateRef("refs/no-mistakes/authored-trusted")
 		defer func() {
 			cleanupContext, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cleanupCancel()

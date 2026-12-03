@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/realpath"
@@ -579,12 +580,26 @@ func FetchRemoteBranchToPrivateRef(ctx context.Context, dir, remote, branch, loc
 	return err
 }
 
+var privateRefSequence atomic.Uint64
+
+// PrivateRef names a ref under namespace that no other live caller holds: the
+// process ID separates processes and a per-process sequence separates
+// concurrent callers within one. Callers fetch into it and delete it when done,
+// so a shared name let one caller delete the ref under another. The name used
+// to carry a wall-clock stamp instead of the sequence, but on Windows the wall
+// clock advances only every few hundred microseconds or more, so concurrent
+// runs in one daemon got the same ref and one failed to read its trusted
+// default branch (issue #490).
+func PrivateRef(namespace string) string {
+	return fmt.Sprintf("%s/%d-%d", namespace, os.Getpid(), privateRefSequence.Add(1))
+}
+
 // FetchRemoteRef imports the object named by one exact remote ref without
 // touching FETCH_HEAD or any caller-owned ref. The temporary ref is private to
 // this operation, allowing the caller to publish the verified object with its
 // own create-only or compare-and-swap policy.
 func FetchRemoteRef(ctx context.Context, dir, remote, remoteRef, expectedCommit string) error {
-	temporaryRef := fmt.Sprintf("refs/no-mistakes/fetch/%d-%d", os.Getpid(), time.Now().UnixNano())
+	temporaryRef := PrivateRef("refs/no-mistakes/fetch")
 	defer func() {
 		_, _ = Run(context.WithoutCancel(ctx), dir, "update-ref", "--no-deref", "-d", temporaryRef)
 	}()

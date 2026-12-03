@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +39,53 @@ func TestStartRunTrustedFetchFailureAdmitsThenFailsBeforeAgent(t *testing.T) {
 	runs, err := d.GetRunsByRepo(repo.ID)
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("admitted runs = %d, err=%v; want the failed-fetch run recorded", len(runs), err)
+	}
+}
+
+// TestFetchTrustedDefaultBranchSHAConcurrentCallsEachResolve releases many
+// trusted default-branch fetches on one gate at the same instant, as concurrent
+// pushes on different branches do at admission. Each call fetches into a private
+// ref and deletes it when done, so two calls given the same ref name deleted it
+// under each other and a run refused to start with "failed to fetch or resolve
+// trusted default branch" (issue #490). The name came from the wall clock, which
+// on Windows advances only every few hundred microseconds or more, so calls
+// released together collided there.
+func TestFetchTrustedDefaultBranchSHAConcurrentCallsEachResolve(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	gate := filepath.Join(root, "gate.git")
+	gitCmd(t, "", "init", work)
+	gitCmd(t, work, "-c", "user.email=test@test.com", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "initial")
+	gitCmd(t, "", "init", "--bare", gate)
+	gitCmd(t, work, "push", gate, "HEAD:refs/heads/main")
+	gitCmd(t, gate, "remote", "add", "origin", gate)
+	want := gitOutput(t, work, "rev-parse", "HEAD")
+	repo := &db.Repo{DefaultBranch: "main"}
+
+	const callers = 16
+	release := make(chan struct{})
+	shas := make([]string, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-release
+			shas[i], errs[i] = fetchTrustedDefaultBranchSHA(context.Background(), gate, repo, "concurrent admission")
+		}()
+	}
+	close(release)
+	wg.Wait()
+
+	for i := range callers {
+		if errs[i] != nil || shas[i] != want {
+			t.Errorf("concurrent trusted fetch %d = %q, %v; want %s", i, shas[i], errs[i], want)
+		}
+	}
+	leftover, err := git.Run(context.Background(), gate, "for-each-ref", "--format=%(refname)", "refs/no-mistakes/")
+	if err != nil || leftover != "" {
+		t.Errorf("private refs left behind = %q, %v; want none", leftover, err)
 	}
 }
 
