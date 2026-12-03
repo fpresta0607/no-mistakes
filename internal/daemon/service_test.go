@@ -1188,9 +1188,10 @@ func TestStopFallsBackToDetachedDaemonWhenManagedStopFails(t *testing.T) {
 }
 
 // stubDaemonPID returns a PID for a stubbed external daemon that is never
-// ownPID. captureRunningDaemon deliberately ignores a record naming the caller's
-// own process, so a fixed PID that the runner happened to hand the test binary
-// would turn a stop-path test into a check of the runner's PID allocation.
+// ownPID. The lifecycle paths deliberately skip the caller's own process
+// (captureRunningDaemon, waitForManagedServiceExit, reconcileCollidingDaemons),
+// so a fixed PID that the runner happened to hand the test binary would turn a
+// lifecycle test into a check of the runner's PID allocation.
 func stubDaemonPID(ownPID int) int {
 	if ownPID == 4242 {
 		return 4243
