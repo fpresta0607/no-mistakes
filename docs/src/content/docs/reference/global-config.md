@@ -328,7 +328,7 @@ Claude Code has no switch for start hooks alone, so no-mistakes reads `claude pl
 A plugin stays on when its manifest or its marketplace entry brings anything else: hooks for another event, hooks declared inline in its manifest, an MCP or LSP server, agents, or any key no-mistakes does not know.
 Its folder is checked only at the default places Claude Code loads plugin parts from: a hook for any other event in `hooks/hooks.json`, or anything at `agents/`, `output-styles/`, `themes/`, `monitors/`, `bin/`, `workflows/`, `settings.json`, `.mcp.json` or `.lsp.json` keeps it on.
 A part that a later Claude Code release loads from a new default folder is not seen until no-mistakes adds that folder to this list.
-A plugin also stays on when any of these cannot be read, and when its id is installed more than once and any install brings more.
+A plugin also stays on when any of these cannot be read, when its marketplace or its entry in that marketplace is missing or listed more than once, and when its id is installed more than once and any install brings more.
 The step log names the plugins it turned off.
 Every hook that guards tool use still runs: nothing stops hooks as a whole (`--bare`, `--safe-mode` or `disableAllHooks`), and a plugin with any hook but a start hook stays on.
 A plugin turned off is off whole for the turn, so its start hook does nothing else either, such as writing environment for later shell commands through `CLAUDE_ENV_FILE`.
