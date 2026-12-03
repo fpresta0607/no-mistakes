@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -33,6 +34,10 @@ const claudeScannerMaxTokenSize = 256 * 1024 * 1024
 // or queued background-task notifications wake the session after that work
 // already ended (issue #111).
 var claudeResultGrace = 10 * time.Second
+
+// claudeNoPromptStderr is what Claude Code writes to stderr when print mode
+// started without a prompt (issue #497).
+const claudeNoPromptStderr = "Input must be provided either through stdin or as a prompt argument"
 
 // claudeAPIErrorMessageMaxRunes bounds the CLI's API error text in a step
 // failure message.
@@ -179,9 +184,35 @@ func (a *claudeAgent) NeutralizesGateInstructions() bool {
 	return a.disableProjectSettings && claudeEffectiveSettingSourcesNeutral(a.extraArgs)
 }
 
+// claudeLaunchFailure is an exit in which Claude Code reported that it never
+// received its prompt, so the turn did no work. Run relaunches it once.
+type claudeLaunchFailure struct{ err error }
+
+func (e *claudeLaunchFailure) Error() string {
+	return "claude launch failed: it exited before reading its prompt: " + e.err.Error()
+}
+
+func (e *claudeLaunchFailure) Unwrap() error { return e.err }
+
+// TerminalProviderError keeps a launch failure that outlived Run's one
+// relaunch from a second retry budget in the pipeline's crash retry.
+func (*claudeLaunchFailure) TerminalProviderError() bool { return true }
+
 func (a *claudeAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) {
 	leanStartArgs := a.leanStartArgs(ctx, opts)
-	return runWithRetry(ctx, "claude", opts, claudeMaxRetries, claudeRetryClassifier, nil, func() providerProbe { return a.providerProbe(opts) }, func() (*Result, error) {
+	isLaunchRetried := false
+	classify := func(err error) (string, bool) {
+		var launchFailure *claudeLaunchFailure
+		if errors.As(err, &launchFailure) {
+			if isLaunchRetried {
+				return "", false
+			}
+			isLaunchRetried = true
+			return "launch failure", true
+		}
+		return claudeRetryClassifier(err)
+	}
+	return runWithRetry(ctx, "claude", opts, claudeMaxRetries, classify, nil, func() providerProbe { return a.providerProbe(opts) }, func() (*Result, error) {
 		return a.runOnce(ctx, opts, leanStartArgs)
 	})
 }
@@ -192,13 +223,29 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts, leanStartArgs [
 		resumeID = opts.Session.ID
 	}
 	args := append(a.buildArgs(opts.JSONSchema, resumeID), leanStartArgs...)
+	// Claude Code print mode reads its prompt from stdin, which keeps the
+	// prompt bytes out of argv, but waits only 3s for the first byte. A pipe
+	// os/exec fills after the child starts can miss that wait on a loaded host,
+	// above all on Windows, where the child starts suspended for job assignment
+	// (issue #497). A file handle as stdin holds the whole prompt before the
+	// child runs.
+	promptFile, err := os.CreateTemp("", "no-mistakes-claude-prompt-*.txt")
+	if err != nil {
+		return nil, fmt.Errorf("claude prompt temp file: %w", err)
+	}
+	defer func() {
+		_ = promptFile.Close()
+		_ = os.Remove(promptFile.Name())
+	}()
+	if _, err := promptFile.WriteString(opts.Prompt); err != nil {
+		return nil, fmt.Errorf("claude prompt temp file write: %w", err)
+	}
+	if _, err := promptFile.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("claude prompt temp file seek: %w", err)
+	}
 	cmd := exec.CommandContext(ctx, a.bin, args...)
 	cmd.Dir = opts.CWD
-	// Claude Code print mode documents text stdin as its non-interactive
-	// prompt transport. Giving os/exec an in-memory reader keeps user prompt
-	// bytes out of argv and lets Cmd own the bounded concurrent copy, including
-	// EOF, early-child-exit, cancellation, and WaitDelay cleanup paths.
-	cmd.Stdin = strings.NewReader(opts.Prompt)
+	cmd.Stdin = promptFile
 	cmd.Env = a.gitSafeEnv(opts.CWD, opts.Env)
 	if opts.RequireCompletedChildren {
 		// Claude Code cancels a SessionEnd hook at its 1.5s default bound and exits
@@ -291,6 +338,9 @@ func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts, leanStartArgs [
 	if waitErr != nil {
 		if ctx.Err() != nil || opts.RequireCompletedChildren || !claudeFinishedWithOutput(result, opts.JSONSchema) {
 			retErr := claudeExitError(waitErr, string(stderrBuf), result.terminalAPIError(), stdoutTail.evidence(result))
+			if result == nil && ctx.Err() == nil && strings.Contains(string(stderrBuf), claudeNoPromptStderr) {
+				retErr = &claudeLaunchFailure{err: retErr}
+			}
 			emitAgentExited(opts, "claude", pid, retErr)
 			return refusedClaudeResult(waitErr, result, opts.JSONSchema, usage, resumeID), retErr
 		}
