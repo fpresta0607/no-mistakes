@@ -254,7 +254,7 @@ Model and reasoning effort per agent, in one common spelling. no-mistakes maps e
 
 |         |                                                                                     |
 | ------- | ----------------------------------------------------------------------------------- |
-| Type    | `map[string]{model, effort, quota_provider}`                                         |
+| Type    | `map[string]{model, effort, quota_provider, lean_start}`                             |
 | Keys    | `claude`, `codex`, `grok`, `rovodev`, `opencode`, `pi`, `copilot`, `antigravity`, `cursor`, `devin`, `acp:<target>` |
 | Default | Empty (every harness keeps its own defaults)                                        |
 
@@ -311,6 +311,38 @@ agent_args_override:
     - -m
     - o3
 ```
+
+#### lean_start
+
+A `claude` entry may set `lean_start: true` to start each gate turn without your skill list and without the text that start hooks add, since the step's prompt already says what to do.
+It is off by default, global-only like the rest of `agent_config`, and refused at config load for every other agent.
+
+```yaml
+agent_config:
+  claude:
+    lean_start: true
+```
+
+Each turn then gets `--disable-slash-commands`, which drops every skill and command, the repository's own included.
+Claude Code has no switch for start hooks alone, so no-mistakes reads `claude plugin list --json` and `claude plugin marketplace list --json` before the turn and turns off, for that turn only, each enabled plugin that brings nothing but skills, commands and `SessionStart` hooks, through a `--settings` overlay that sets its `enabledPlugins` entry to false.
+A plugin stays on when its manifest or its marketplace entry brings anything else: hooks for another event, hooks declared inline in its manifest, an MCP or LSP server, agents, or any key no-mistakes does not know.
+Its folder is checked only at the default places Claude Code loads plugin parts from: a hook for any other event in `hooks/hooks.json`, or anything at `agents/`, `output-styles/`, `themes/`, `monitors/`, `bin/`, `workflows/`, `settings.json`, `.mcp.json` or `.lsp.json` keeps it on.
+A part that a later Claude Code release loads from a new default folder is not seen until no-mistakes adds that folder to this list.
+A plugin also stays on when any of these cannot be read, when its marketplace or its entry in that marketplace is missing or listed more than once, and when its id is installed more than once and any install brings more.
+The step log names the plugins it turned off.
+Every hook that guards tool use still runs: nothing stops hooks as a whole (`--bare`, `--safe-mode` or `disableAllHooks`), and a plugin with any hook but a start hook stays on.
+A plugin turned off is off whole for the turn, so its start hook does nothing else either, such as writing environment for later shell commands through `CLAUDE_ENV_FILE`.
+
+`claude plugin list` reads the project settings of the folder it runs in, so when the turn leaves those out, through [`disable_project_settings`](/no-mistakes/reference/repo-config/#disable_project_settings) or a `--setting-sources` in `agent_args_override.claude` without `project`, both reads run from an empty folder.
+They run once per turn, whatever its retries, and take about a second each.
+
+Two kinds of start text stay:
+
+- A plugin that hooks session start and anything else keeps its start text, because turning it off would stop its other hooks too.
+- A `SessionStart` hook in a settings file (user, project or local) keeps its text, because Claude Code merges the hooks of every settings file and no overlay can take one out.
+
+When `agent_args_override.claude` passes its own `--settings`, no plugin is turned off, since a second `--settings` would replace yours, and when the plugins or their marketplaces cannot be listed the turn starts with them all.
+The skill list goes in both cases.
 
 ### Per-run Pi profiles
 

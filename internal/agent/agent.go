@@ -382,6 +382,11 @@ type Options struct {
 	// harness on its own defaults, which is what every configuration that
 	// predates the common layer resolves to.
 	Profile agentcfg.Profile
+	// LeanStart asks the claude adapter to start each turn without the
+	// operator's skill list and the text of plugin start hooks, while every hook
+	// that guards tool use still runs (agent_config.claude.lean_start). Config
+	// load refuses it for every other harness.
+	LeanStart bool
 }
 
 // resultFromUsage returns a Result carrying the adapter's parsed usage so a
@@ -1412,6 +1417,9 @@ func NewWithOptions(name types.AgentName, bin string, extraArgs []string, opts O
 	if err := agentcfg.Validate(name, opts.Profile); err != nil {
 		return nil, err
 	}
+	if opts.LeanStart && name != types.AgentClaude {
+		return nil, fmt.Errorf("lean_start is supported for claude only, not %s", name)
+	}
 	if target, ok := types.ACPTargetFor(name); ok {
 		rawCommand := types.ACPRawCommand(target, opts.ACPRegistryOverrides)
 		return &acpxAgent{bin: bin, target: target, rawCommand: rawCommand, model: opts.Profile.Model, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
@@ -1428,7 +1436,7 @@ func NewWithOptions(name types.AgentName, bin string, extraArgs []string, opts O
 	}
 	switch name {
 	case types.AgentClaude:
-		return &claudeAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment), providerAnswers: httpEndpointAnswers, settingsHost: defaultClaudeSettingsHost()}, nil
+		return &claudeAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, isLeanStart: opts.LeanStart, subprocessContext: newSubprocessContext(opts.Environment), providerAnswers: httpEndpointAnswers, settingsHost: defaultClaudeSettingsHost()}, nil
 	case types.AgentCodex:
 		return &codexAgent{bin: bin, extraArgs: extraArgs, disableProjectSettings: opts.DisableProjectSettings, subprocessContext: newSubprocessContext(opts.Environment)}, nil
 	case types.AgentGrok:

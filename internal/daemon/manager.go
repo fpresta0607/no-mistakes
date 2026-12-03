@@ -570,6 +570,7 @@ func newResolvedConfiguredAgent(ctx context.Context, cfg *config.Config, evidenc
 			ACPRegistryOverrides:   cfg.ACPRegistryOverrides,
 			DisableProjectSettings: cfg.DisableProjectSettings,
 			Profile:                cfg.AgentProfileFor(name),
+			LeanStart:              cfg.AgentLeanStartFor(name),
 			Environment:            environment,
 		})
 		if err != nil {
