@@ -95,6 +95,12 @@ type claudeAgent struct {
 	// disableProjectSettings is the resolved, trusted-only opt-out. When true,
 	// buildArgs suppresses claude's project-level settings/memory surface.
 	disableProjectSettings bool
+	// isLeanStart starts each turn without the operator's skill list and the
+	// text of plugin start hooks (leanStartArgs).
+	isLeanStart bool
+	// runPluginCLI stands in for running a built `claude plugin` command in
+	// tests. Nil runs it.
+	runPluginCLI func(cmd *exec.Cmd) ([]byte, error)
 	// providerAnswers probes the model API endpoint before a retry after a
 	// failure in which the provider never answered. Nil keeps such a retry on
 	// the plain backoff and step-budget rule.
@@ -137,10 +143,8 @@ func (a *claudeAgent) providerProbe(opts RunOpts) providerProbe {
 			return nil
 		}
 	}
-	for _, arg := range a.extraArgs {
-		if arg == "--settings" || strings.HasPrefix(arg, "--settings=") {
-			return nil
-		}
+	if claudeUserSetSettings(a.extraArgs) {
+		return nil
 	}
 	if !a.settingsHost.leaveRoute(env, opts.CWD, !a.NeutralizesGateInstructions()) {
 		return nil
@@ -176,17 +180,18 @@ func (a *claudeAgent) NeutralizesGateInstructions() bool {
 }
 
 func (a *claudeAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) {
+	leanStartArgs := a.leanStartArgs(ctx, opts)
 	return runWithRetry(ctx, "claude", opts, claudeMaxRetries, claudeRetryClassifier, nil, func() providerProbe { return a.providerProbe(opts) }, func() (*Result, error) {
-		return a.runOnce(ctx, opts)
+		return a.runOnce(ctx, opts, leanStartArgs)
 	})
 }
 
-func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts) (*Result, error) {
+func (a *claudeAgent) runOnce(ctx context.Context, opts RunOpts, leanStartArgs []string) (*Result, error) {
 	resumeID := ""
 	if opts.Session != nil {
 		resumeID = opts.Session.ID
 	}
-	args := a.buildArgs(opts.JSONSchema, resumeID)
+	args := append(a.buildArgs(opts.JSONSchema, resumeID), leanStartArgs...)
 	cmd := exec.CommandContext(ctx, a.bin, args...)
 	cmd.Dir = opts.CWD
 	// Claude Code print mode documents text stdin as its non-interactive

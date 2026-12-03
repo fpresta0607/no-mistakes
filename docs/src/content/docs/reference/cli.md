@@ -164,7 +164,7 @@ no-mistakes axi run --intent "the user's goal" --pr-title "Add widget export" --
 | `--pr-body-file` | `string` | (none) | Read the PR description used verbatim when this run creates the PR; `-` reads stdin to EOF |
 | `--model` | `string` | (none) | Pi provider/model ID for an immutable [per-run profile](/no-mistakes/reference/global-config/#per-run-pi-profiles) |
 | `--effort` | `string` | (none) | Pi reasoning effort for that profile; omitted fields inherit `agent_config.pi` |
-| `--wait`        | `duration` | `8m`    | Maximum time for active-run lookup and run driving before the caller must reattach |
+| `--wait`        | `duration` | `8m`    | Maximum time for active-run lookup, a [`--launch-nonce`](#strict-launch-receipts) start, and run driving before the caller must reattach |
 | `--launch-nonce` | `string` | (none) | Non-secret correlation identifier for a durable pre-drive receipt; requires `--validation-generation` |
 | `--validation-generation` | `string` | (none) | Caller-selected validation generation bound to `--launch-nonce`; requires that flag |
 | `--launch-assertion` | `string` | (none) | Path to a JSON [launch assertion](#launch-assertions) of the expected trusted default-branch commit and effective agent selections; requires `--launch-nonce` |
@@ -353,6 +353,11 @@ The first successful receipt claim returns `created`; subsequent matching claims
 A conflicting submitted head, validation generation, intent, or [pinned Pi profile](/no-mistakes/reference/global-config/#per-run-pi-profiles) is refused.
 A different nonce creates a distinct run rather than reattaching to a same-head run; both post-receive creation and the up-to-date-push fallback follow this contract.
 A launch whose caller stopped waiting before it cancelled an active run or created its own stops there and records nothing, so a retry with the same nonce creates the one run; a launch already past that point finishes, and the retry reattaches to its run.
+When the gate push does not create the run, the command asks the daemon to start it and waits for the reply for at most 15 minutes of `--wait`.
+The daemon stops such a start one second before that deadline if it has not yet cancelled or created anything, and its refusal says that no run exists for the nonce, or that none exists yet while another admission of the same nonce is still under way.
+A refusal from a start the daemon has begun says the same about its nonce.
+If no reply arrives at all, or `--wait` elapses during the gate push or while waiting for the push's run, the command reads the nonce's run on a fresh connection once the admission holding the branch has finished: it continues with that run when one exists, reports that none exists when no admission of the nonce is still under way, and otherwise reports that whether a run exists is not known yet.
+A retry with the same nonce never creates a second run.
 The up-to-date-push fallback preserves the latest same-head run's PR URL unless its recorded PR state is closed or merged, including when an explicit `--base-branch` retargets that PR.
 An explicit `--base-branch` is persisted on creation and must match the stored per-run base on replay; omitting it on replay preserves the stored base.
 A supplied `--pr-title` or `--pr-body-file` is bound the same way: a replay must supply the same text as the run, or none when the run has none.
@@ -500,8 +505,8 @@ Each stage of the admission has its own two-minute budget, from waiting for the 
 A wait for a branch or the run bookkeeping that another run holds, or a Git call that hangs, ends at its stage's budget instead of after the holder or the call finishes.
 The command returns within `--wait`: the admission waits for at most 15 minutes of it, and driving the accepted child uses what is left.
 The daemon gives up one second before the caller's own deadline, so the refusal reaches the caller.
-If `--wait` elapses before the daemon replies, the command reports that the wait elapsed while waiting for the authored admission, not while driving a run, and points to `no-mistakes axi status`.
-A refusal at a budget or deadline names the stage that spent the time, how long the admission had run, and how long each stage before it took.
+If `--wait` elapses before the daemon replies, the command reports that the wait elapsed while waiting for the authored admission, not while driving a run, says whether the admission's run exists, and points to `no-mistakes axi status`.
+A refusal at a budget or deadline names the stage that spent the time, how long the admission had run, and how long each stage before it took, and says whether the admission's run exists.
 A failed read of the gate's origin URL or the registered repository URL is reported as that read's own error with its stage, never as a repository mismatch.
 The daemon log records each admission's stage times when it succeeds.
 A fresh accepted admission schedules its child for execution.

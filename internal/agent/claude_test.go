@@ -640,7 +640,7 @@ func TestClaudeAgent_LargePromptUsesExactStdinForColdAndResumedRuns(t *testing.T
 				opts.Session = &SessionRef{ID: tc.sessionID}
 			}
 
-			result, err := a.runOnce(context.Background(), opts)
+			result, err := a.runOnce(context.Background(), opts, nil)
 			if err != nil {
 				t.Fatalf("runOnce with 2 MiB prompt: %v", err)
 			}
@@ -693,7 +693,7 @@ func TestClaudeAgent_EarlyExitWithoutReadingLargeStdinDoesNotLeakGoroutines(t *t
 
 	for i := 0; i < 8; i++ {
 		started := time.Now()
-		_, err := a.runOnce(context.Background(), RunOpts{Prompt: prompt, CWD: t.TempDir()})
+		_, err := a.runOnce(context.Background(), RunOpts{Prompt: prompt, CWD: t.TempDir()}, nil)
 		if err == nil {
 			t.Fatal("early helper exit unexpectedly succeeded")
 		}
@@ -724,7 +724,7 @@ func TestClaudeAgent_CancellationWithBlockedStdinAndInheritedPipesIsBounded(t *t
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, err := a.runOnce(ctx, RunOpts{Prompt: strings.Repeat("p", 2*1024*1024), CWD: t.TempDir()})
+				_, err := a.runOnce(ctx, RunOpts{Prompt: strings.Repeat("p", 2*1024*1024), CWD: t.TempDir()}, nil)
 				done <- err
 			}()
 
@@ -976,7 +976,7 @@ func TestClaudeAgent_NonzeroExitAfterResultMissingStructuredOutputFails(t *testi
 		Prompt:     "review",
 		CWD:        t.TempDir(),
 		JSONSchema: json.RawMessage(`{"type":"object"}`),
-	})
+	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "claude exited: exit status 1") {
 		t.Fatalf("err = %v, want the exit error", err)
 	}
@@ -1021,7 +1021,7 @@ func TestClaudeAgent_NonzeroExitStillFailsWhenNativeChildrenMustComplete(t *test
 		CWD:                      t.TempDir(),
 		JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
 		RequireCompletedChildren: true,
-	})
+	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "claude exited: exit status 1") {
 		t.Fatalf("err = %v, want the exit error", err)
 	}
@@ -1045,7 +1045,7 @@ func TestClaudeAgent_BackgroundWorkAfterResult(t *testing.T) {
 			CWD:                      t.TempDir(),
 			JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
 			RequireCompletedChildren: requireCompletedChildren,
-		})
+		}, nil)
 		return res, err, ctx.Err() != nil
 	}
 
@@ -1140,7 +1140,7 @@ func TestClaudeAgent_ChildLeftRunningAtExit(t *testing.T) {
 				CWD:                      t.TempDir(),
 				JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
 				RequireCompletedChildren: tc.isCompletedChildRequired,
-			})
+			}, nil)
 
 			// Assert
 			if ctx.Err() != nil {
@@ -1229,7 +1229,7 @@ func TestClaudeAgent_ResultGraceStopsTheCLIsOwnProcesses(t *testing.T) {
 				CWD:                      t.TempDir(),
 				JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
 				RequireCompletedChildren: true,
-			})
+			}, nil)
 
 			// Assert
 			if tc.isWorkRefused {
@@ -1263,7 +1263,7 @@ func TestClaudeAgent_SessionEndHookFinishesBeforeTheCompletionCheck(t *testing.T
 		CWD:                      t.TempDir(),
 		JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
 		RequireCompletedChildren: true,
-	})
+	}, nil)
 
 	if err != nil {
 		t.Fatalf("err = %v, want the finished result", err)
@@ -1293,7 +1293,7 @@ func TestClaudeAgent_NonzeroExitWithoutUsableResultStillFails(t *testing.T) {
 				Prompt:     "review",
 				CWD:        t.TempDir(),
 				JSONSchema: json.RawMessage(`{"type":"object"}`),
-			})
+			}, nil)
 			if err == nil || !strings.Contains(err.Error(), "claude exited: exit status 1") {
 				t.Fatalf("err = %v, want the exit error", err)
 			}

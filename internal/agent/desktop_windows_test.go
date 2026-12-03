@@ -82,7 +82,7 @@ func TestClaudeAgentKeepsAHeldResultOnAHiddenDesktop(t *testing.T) {
 		Desktop:                  desktop.Name(),
 		JSONSchema:               json.RawMessage(`{"type":"object","required":["ok"]}`),
 		RequireCompletedChildren: true,
-	})
+	}, nil)
 
 	// Assert
 	if err != nil {
