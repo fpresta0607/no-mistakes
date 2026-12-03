@@ -881,7 +881,7 @@ func TestStartStopsManagedServiceBeforeDetachedFallbackAfterTimeout(t *testing.T
 		}
 		listChecks++
 		if listChecks < 3 {
-			return []daemonProcessInfo{{PID: 4242, Root: p.Root()}}, nil
+			return []daemonProcessInfo{{PID: stubDaemonPID(os.Getpid()), Root: p.Root()}}, nil
 		}
 		return nil, nil
 	}
