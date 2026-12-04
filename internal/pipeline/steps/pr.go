@@ -43,7 +43,8 @@ type PRStep struct {
 // prCreateConnectionRetryDelays are the waits before each new attempt after a
 // pull request create fails with scm.ErrConnection. Together they outlast the
 // minute-long api.github.com outage that once failed a run whose push had
-// already landed (issue #291); a failure after the last one fails the step.
+// already landed (issue #291); a failure after the last one parks the step (see
+// Execute).
 var prCreateConnectionRetryDelays = []time.Duration{15 * time.Second, 30 * time.Second, 60 * time.Second}
 
 type prContent struct {
@@ -119,7 +120,24 @@ type pipelineUpdateGroup struct {
 
 func (s *PRStep) Name() types.StepName { return types.StepPR }
 
+// Execute parks a forge outage instead of failing the run: the head the PR
+// step publishes is already pushed and nothing about the change failed, so fix
+// runs this step again on that unchanged head (issue #424). A validation-only
+// child cannot take a fix, so it still fails.
 func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
+	outcome, err := s.publish(sctx)
+	if !errors.Is(err, scm.ErrConnection) {
+		return outcome, err
+	}
+	isValidationOnly, readErr := sctx.IsValidationOnly()
+	if readErr != nil || isValidationOnly {
+		return nil, errors.Join(err, readErr)
+	}
+	sctx.Log(fmt.Sprintf("the forge is unavailable (%v); parking for a decision instead of failing the run", err))
+	return pipeline.ForgeUnavailableOutcome(err), nil
+}
+
+func (s *PRStep) publish(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
 	sctx.PublicIntentBrief = ""
 	if err := assertPipelineHeadContinuity(sctx, s.Name()); err != nil {
 		return nil, err
@@ -153,8 +171,21 @@ func (s *PRStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, err
 		if pluginContractBroken(err) {
 			return nil, err
 		}
-		if err := refuseSkipWithClosingIssues(sctx, err.Error()); err != nil {
-			return nil, err
+		// The PR step parks only on a forge outage, so a fix round here is a
+		// retry of that outage. gh prints the same invalid-token entry during an
+		// outage as for a bad login, so reading the failure as a missing login
+		// would skip the pull request on a run that already parked for it.
+		if sctx.Fixing {
+			return nil, fmt.Errorf("the availability check failed on a retry after a forge outage, so the forge is treated as still unavailable: %w (%w)", err, scm.ErrConnection)
+		}
+		// A --closes run cannot skip the pull request, and the same entry may be
+		// an outage, so it parks on the outage notice instead of failing: a fix
+		// retries the check once the forge or the login is back.
+		if refuseErr := refuseSkipWithClosingIssues(sctx, err.Error()); refuseErr != nil {
+			if errors.Is(refuseErr, errClosingIssuesNeedPR) {
+				return nil, fmt.Errorf("the availability check failed on a --closes run, which cannot skip the pull request, so the forge is treated as unavailable (gh prints the same entry for an outage as for a missing login, so log in again if it is the login): %w (%w)", err, scm.ErrConnection)
+			}
+			return nil, refuseErr
 		}
 		sctx.Log(fmt.Sprintf("skipping PR creation: %v", err))
 		logSuppliedPRTextUnused(sctx, "PR creation was skipped")

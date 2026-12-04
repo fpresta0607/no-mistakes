@@ -170,6 +170,13 @@ const FindingIDReviewFixRoundsExhausted = "review-fix-rounds-exhausted"
 // round checked nothing, and what the turn left is not a finished result.
 const FindingIDRepairAgentBudget = "repair-agent-budget"
 
+// FindingIDPRForgeUnavailable is the PR-step park when the forge could not be
+// reached or could not serve a call after the step's own retries. The branch
+// head is already pushed and nothing about the change failed, so the run parks
+// instead of ending: the executor refuses Approve, and fix runs the PR step
+// again on the unchanged head.
+const FindingIDPRForgeUnavailable = "pr-forge-unavailable"
+
 // Test scenario result constants: the vocabulary the test step's evidence
 // prompt instructs the agent to use for each derived scenario.
 //

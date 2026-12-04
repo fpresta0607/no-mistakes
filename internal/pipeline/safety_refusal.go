@@ -21,19 +21,25 @@ func HasSafetyRefusal(findingsJSON string) bool {
 	return hasFindingID(findingsJSON, safetyRefusalFindingID)
 }
 
+// boundedDiagnostic is err's redacted text cut to 4096 runes, so a finding that
+// carries it stays a bounded IPC frame.
+func boundedDiagnostic(err error) string {
+	text := safeurl.RedactText(err.Error())
+	for i, count := 0, 0; i < len(text); count++ {
+		if count == 4096 {
+			return text[:i] + "... (truncated; full diagnostic in step log)"
+		}
+		_, size := utf8.DecodeRuneInString(text[i:])
+		i += size
+	}
+	return text
+}
+
 func safetyRefusalOutcome(err error) *StepOutcome {
 	if !agent.IsSafetyRefusal(err) {
 		return nil
 	}
-	description := safeurl.RedactText(err.Error())
-	for i, count := 0, 0; i < len(description); count++ {
-		if count == 4096 {
-			description = description[:i] + "... (truncated; full diagnostic in step log)"
-			break
-		}
-		_, size := utf8.DecodeRuneInString(description[i:])
-		i += size
-	}
+	description := boundedDiagnostic(err)
 	findings, _ := types.MarshalFindingsJSON(types.Findings{
 		Summary: "Native agent safety refusal; automatic execution stopped",
 		Items: []types.Finding{{

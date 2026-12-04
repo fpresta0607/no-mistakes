@@ -2,6 +2,7 @@ package steps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -393,6 +394,10 @@ func claimClosingIssueRefs(sctx *pipeline.StepContext, host scm.Host, provider s
 	return nil
 }
 
+// errClosingIssuesNeedPR marks refuseSkipWithClosingIssues's refusal, so a
+// caller can tell it from a failure to read the references.
+var errClosingIssuesNeedPR = errors.New("--closes requires publishing a pull request")
+
 // refuseSkipWithClosingIssues fails a PR step that would be skipped while the
 // run carries --closes references: skipping publishes no body that closes
 // them. The claim makes a concurrent reattach fail closed too.
@@ -407,7 +412,7 @@ func refuseSkipWithClosingIssues(sctx *pipeline.StepContext, reason string) erro
 	if len(refs) == 0 {
 		return nil
 	}
-	return fmt.Errorf("render closing issues: --closes requires publishing a pull request, but PR creation is unavailable: %s", reason)
+	return fmt.Errorf("render closing issues: %w, but PR creation is unavailable: %s", errClosingIssuesNeedPR, reason)
 }
 
 // verifyClosingIssues re-reads the live PR body and fails unless it still

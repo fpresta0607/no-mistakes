@@ -108,7 +108,7 @@ func (m Model) maybeAutoApproveCmd() tea.Cmd {
 	if pipeline.HasReviewFixRoundLimit(m.stepFindings[step.StepName]) {
 		return nil
 	}
-	if pipeline.HasProtectedPathRefusal(m.stepFindings[step.StepName]) || pipeline.HasUnvalidatedWorkRefusal(m.stepFindings[step.StepName]) || pipeline.HasSafetyRefusal(m.stepFindings[step.StepName]) {
+	if pipeline.HasProtectedPathRefusal(m.stepFindings[step.StepName]) || pipeline.HasUnvalidatedWorkRefusal(m.stepFindings[step.StepName]) || pipeline.HasSafetyRefusal(m.stepFindings[step.StepName]) || pipeline.HasForgeUnavailable(m.stepFindings[step.StepName]) {
 		return nil
 	}
 	// Only an answer settles an open review question, so yolo has no standing

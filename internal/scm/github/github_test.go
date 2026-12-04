@@ -1041,10 +1041,15 @@ func TestCreatePRAddsDraftFlagWhenConfigured(t *testing.T) {
 // marks scm.ErrConnection, the error the PR step retries on (issue #291).
 func TestPRCallsMarkOnlyNetworkFailuresAsConnectionErrors(t *testing.T) {
 	t.Parallel()
-	const (
-		createCommand = "gh pr create --head feature --base main --repo test/repo --title t --body-file -"
-		listCommand   = "gh pr list --head feature --repo test/repo --state open --json number,url,baseRefName"
-	)
+	commands := []string{
+		"gh pr create --head feature --base main --repo test/repo --title t --body-file -",
+		"gh pr list --head feature --repo test/repo --state open --json number,url,baseRefName",
+		"gh api --method PATCH repos/test/repo/pulls/42 --input -",
+		"gh pr view 42 --repo test/repo --json title,body",
+		"gh pr edit 42 --repo test/repo --base main",
+		"gh pr view 42 --repo test/repo --json state --jq .state",
+		"gh pr view 42 --repo test/repo --json baseRefName --jq .baseRefName",
+	}
 	for _, test := range []struct {
 		name           string
 		stderr         string
@@ -1055,21 +1060,41 @@ func TestPRCallsMarkOnlyNetworkFailuresAsConnectionErrors(t *testing.T) {
 		{name: "connection refused", stderr: `Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: connect: connection refused`, wantConnection: true},
 		{name: "dial timeout", stderr: `Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: i/o timeout`, wantConnection: true},
 		{name: "tls handshake timeout", stderr: `Post "https://api.github.com/graphql": net/http: TLS handshake timeout`, wantConnection: true},
+		{name: "graphql server error", stderr: "GraphQL: Something went wrong while executing your query. Please include `ABCD:1234:5678` when reporting this issue.", wantConnection: true},
+		{name: "bad gateway", stderr: "HTTP 502: Bad Gateway (https://api.github.com/graphql)", wantConnection: true},
 		{name: "validation failure", stderr: "pull request create failed: GraphQL: Head sha can't be blank (createPullRequest)"},
 		{name: "authentication failure", stderr: "HTTP 401: Bad credentials (https://api.github.com/graphql)"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			// Arrange
-			failure := githubTestResponse{stderr: test.stderr, code: 1}
-			host := New(githubTestCmdFactory(map[string]githubTestResponse{createCommand: failure, listCommand: failure}), nil, "", "test/repo")
+			responses := map[string]githubTestResponse{}
+			for _, command := range commands {
+				responses[command] = githubTestResponse{stderr: test.stderr, code: 1}
+			}
+			host := New(githubTestCmdFactory(responses), nil, "", "test/repo")
+			ctx := context.Background()
+			pr := &scm.PR{Number: "42", URL: "https://github.com/test/repo/pull/42"}
 
 			// Act
-			_, createErr := host.CreatePR(context.Background(), "feature", "main", scm.PRContent{Title: "t", Body: "b"})
-			_, listErr := host.FindPR(context.Background(), "feature", "")
+			_, createErr := host.CreatePR(ctx, "feature", "main", scm.PRContent{Title: "t", Body: "b"})
+			_, listErr := host.FindPR(ctx, "feature", "")
+			_, updateErr := host.UpdatePR(ctx, pr, scm.PRContent{Body: "b"})
+			_, contentErr := host.GetPRContent(ctx, pr)
+			retargetErr := host.SetPRBaseBranch(ctx, pr, "main")
+			_, stateErr := host.GetPRState(ctx, pr)
+			_, baseErr := host.GetPRBaseBranch(ctx, pr)
 
 			// Assert
-			for label, err := range map[string]error{"CreatePR": createErr, "FindPR": listErr} {
+			for label, err := range map[string]error{
+				"CreatePR":        createErr,
+				"FindPR":          listErr,
+				"UpdatePR":        updateErr,
+				"GetPRContent":    contentErr,
+				"SetPRBaseBranch": retargetErr,
+				"GetPRState":      stateErr,
+				"GetPRBaseBranch": baseErr,
+			} {
 				if err == nil {
 					t.Fatalf("%s() error = nil, want gh's failure", label)
 				}

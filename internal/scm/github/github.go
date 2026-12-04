@@ -264,21 +264,31 @@ func stdoutOnly(cmd *exec.Cmd) (out []byte, detail string, err error) {
 	return out, detail, err
 }
 
-// ghConnectionFailures are what gh prints when a request never got its answer.
-// gh reports a DNS failure as "error connecting to <host>" followed by "check
-// your internet connection or https://githubstatus.com", and passes Go's
-// transport errors through verbatim. gh exits 1 for these as for any other
-// failure, so its message is the only signal (issue #291).
+// ghConnectionFailures are what gh prints when a request never got its answer,
+// or when GitHub answered with a server-side failure it cannot serve the call
+// through. gh reports a DNS failure as "error connecting to <host>" followed by
+// "check your internet connection or https://githubstatus.com", and passes Go's
+// transport errors and GitHub's own error messages through verbatim. gh exits 1
+// for these as for any other failure, so its message is the only signal (issues
+// #291 and #424).
 var ghConnectionFailures = []string{
 	"error connecting to ",
 	"connection reset by peer",
 	"connection refused",
 	"i/o timeout",
 	"TLS handshake timeout",
+	"GraphQL: Something went wrong",
+	"HTTP 502",
+	"HTTP 503",
+	"HTTP 504",
+	"502 Bad Gateway",
+	"503 Service Unavailable",
+	"504 Gateway Timeout",
 }
 
 // ghFailure is a failed gh call's error, marked scm.ErrConnection when gh
-// reports that the request never got its answer.
+// reports that the request never got its answer or that the forge answered
+// with a server-side failure (issue #424).
 func ghFailure(label, detail string, err error) error {
 	for _, marker := range ghConnectionFailures {
 		if strings.Contains(detail, marker) {
@@ -441,7 +451,7 @@ func (h *Host) UpdatePR(ctx context.Context, pr *scm.PR, content scm.PRContent) 
 	cmd := h.cmd(ctx, "gh", args...)
 	cmd.Stdin = bytes.NewReader(payload)
 	if _, detail, err := stdoutOnly(cmd); err != nil {
-		return nil, fmt.Errorf("gh api PATCH pull request: %s: %w", detail, err)
+		return nil, ghFailure("gh api PATCH pull request", detail, err)
 	}
 	return pr, nil
 }
@@ -455,9 +465,9 @@ func (h *Host) GetPRContent(ctx context.Context, pr *scm.PR) (scm.PRContent, err
 	}
 	args := append([]string{"pr", "view", selector}, h.repoArgs()...)
 	args = append(args, "--json", "title,body")
-	out, err := h.cmd(ctx, "gh", args...).Output()
+	out, detail, err := stdoutOnly(h.cmd(ctx, "gh", args...))
 	if err != nil {
-		return scm.PRContent{}, fmt.Errorf("gh pr view: %w", err)
+		return scm.PRContent{}, ghFailure("gh pr view", detail, err)
 	}
 	var parsed struct {
 		Title *string `json:"title"`
@@ -479,9 +489,8 @@ func (h *Host) SetPRBaseBranch(ctx context.Context, pr *scm.PR, baseBranch strin
 	}
 	args := append([]string{"pr", "edit", selector}, h.repoArgs()...)
 	args = append(args, "--base", baseBranch)
-	cmd := h.cmd(ctx, "gh", args...)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("gh pr edit --base: %s: %w", strings.TrimSpace(string(out)), err)
+	if _, detail, err := stdoutOnly(h.cmd(ctx, "gh", args...)); err != nil {
+		return ghFailure("gh pr edit --base", detail, err)
 	}
 	return nil
 }
@@ -493,10 +502,9 @@ func (h *Host) GetPRState(ctx context.Context, pr *scm.PR) (scm.PRState, error) 
 	}
 	args := append([]string{"pr", "view", selector}, h.repoArgs()...)
 	args = append(args, "--json", "state", "--jq", ".state")
-	cmd := h.cmd(ctx, "gh", args...)
-	out, err := cmd.Output()
+	out, detail, err := stdoutOnly(h.cmd(ctx, "gh", args...))
 	if err != nil {
-		return "", fmt.Errorf("gh pr view: %w", err)
+		return "", ghFailure("gh pr view", detail, err)
 	}
 	return normalizePRState(strings.TrimSpace(string(out))), nil
 }
@@ -508,9 +516,9 @@ func (h *Host) GetPRBaseBranch(ctx context.Context, pr *scm.PR) (string, error) 
 	}
 	args := append([]string{"pr", "view", selector}, h.repoArgs()...)
 	args = append(args, "--json", "baseRefName", "--jq", ".baseRefName")
-	out, err := h.cmd(ctx, "gh", args...).Output()
+	out, detail, err := stdoutOnly(h.cmd(ctx, "gh", args...))
 	if err != nil {
-		return "", fmt.Errorf("gh pr view base branch: %w", err)
+		return "", ghFailure("gh pr view base branch", detail, err)
 	}
 	return strings.TrimSpace(string(out)), nil
 }

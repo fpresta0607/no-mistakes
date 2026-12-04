@@ -1437,6 +1437,10 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
 				fmt.Fprintf(progress, "%s: unvalidated work in the run worktree requires an explicit response; --yes leaves this gate awaiting a response\n", gate.Name)
 				return run, false, nil
 			}
+			if pipeline.HasForgeUnavailable(gate.FindingsJSON) {
+				fmt.Fprintf(progress, "%s: the forge is unavailable, so the pull request was not published; --yes leaves this gate awaiting an explicit response: fix (retry) or abort\n", gate.Name)
+				return run, false, nil
+			}
 			gateKey := gate.Name + "\x00" + gate.Status
 			if pendingGate == gateKey {
 				// Duplicate or delayed events can race persistence after a response.

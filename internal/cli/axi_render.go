@@ -784,6 +784,13 @@ func gateFieldsForRun(gate stepView, runID string) []toon.Field {
 		}
 		help = []string{"Approve is rejected: a repair turn was cut at its agent budget, so this round checked nothing and approval would publish what it left. The findings name that work and how to inspect it.", next}
 	}
+	if pipeline.HasForgeUnavailable(gate.FindingsJSON) {
+		help = []string{
+			"Approve is rejected: the PR step could not publish the pull request because the forge could not be reached or could not serve the call. The branch head is already pushed and unchanged.",
+			"Once the forge answers again, run `" + respond + " --action fix --findings " + types.FindingIDPRForgeUnavailable + "` to run only the PR step again, with no earlier step repeated, or `no-mistakes axi abort" + runFlag(runID) + "` to stop the run. A fix sent while the forge still fails parks again here. On a --closes run a failed `gh auth status` parks here too, because gh prints the same entry for an outage as for a missing login: log in again if it is the login, then fix",
+		}
+		skip = "Do not skip this step unless the operator decides the run should end with no pull request"
+	}
 	return gateFieldsWithHelp(gate, append(help,
 		skip,
 		fmt.Sprintf("Run `%s` to read the complete step summary and log", axiLogsFullCommand(gate.Name, runID)),

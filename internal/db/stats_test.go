@@ -262,3 +262,39 @@ func TestGetStatsDoesNotCountABudgetNoticeAsMistake(t *testing.T) {
 		})
 	}
 }
+
+// A forge outage that parked the PR step is not a defect in the change: the
+// notice counts as neither reported nor, once a fix round clears it, fixed, and
+// the run is not a rescue run (issue #424).
+func TestGetStatsDoesNotCountAForgeOutageParkAsMistake(t *testing.T) {
+	// Arrange
+	d := openTestDB(t)
+	repo, _ := d.InsertRepo("/repo/outage", "git@example.com:outage.git", "main")
+	run, _ := d.InsertRun(repo.ID, "outage", "head", "base")
+	prStep, _ := d.InsertStepResult(run.ID, types.StepPR)
+	parked := `{"findings":[{"id":"` + types.FindingIDPRForgeUnavailable + `","severity":"warning","description":"error connecting to api.github.com","action":"ask-user"}]}`
+	if _, err := d.InsertStepRound(prStep.ID, 1, "initial", &parked, nil, 100); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.InsertStepRound(prStep.ID, 2, "user_fix", nil, nil, 100); err != nil {
+		t.Fatal(err)
+	}
+
+	// Act
+	stats, err := d.GetStats()
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	stepStats, err := d.StepFindingStats(prStep)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Assert
+	if stats.ReportedFindings != 0 || stats.FixedFindings != 0 || stats.RescueRuns != 0 {
+		t.Fatalf("stats = reported %d fixed %d rescued %d, want 0/0/0", stats.ReportedFindings, stats.FixedFindings, stats.RescueRuns)
+	}
+	if stepStats.ReportedFindings != 0 || stepStats.FixedFindings != 0 {
+		t.Fatalf("pr step = reported %d fixed %d, want 0/0", stepStats.ReportedFindings, stepStats.FixedFindings)
+	}
+}
