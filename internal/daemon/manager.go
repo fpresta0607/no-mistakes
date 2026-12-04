@@ -663,6 +663,7 @@ func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 	}
 	runCtx, cancel := context.WithCancelCause(context.Background())
 	executor := pipeline.NewExecutor(m.db, m.paths, plan.cfg, plan.agent, plan.steps, m.broadcast)
+	executor.SetTempDir(prepareRunTempDir(m.paths, plan.run.ID))
 	executor.SetCIObservationTransition(m.transitionCIObservation)
 	executor.SetCIMonitorLifecycle(m.transitionCIMonitorLifecycle)
 	executor.SetCIWake(m.ciWake)
@@ -923,7 +924,8 @@ func (m *RunManager) sweepRunWorktreeProcesses(repoID, runID, wtDir string) {
 // cleanupRunEvidence tidies up after one finished run, then bounds the whole
 // evidence directory, the run's own step-log directory (see reapRunLogs), and
 // any leftover run worktree that immediate removal did not clear (see
-// reapWorktrees).
+// reapWorktrees), and removes the temporary folder of every run that is no
+// longer active, this one's included (see reapRunTempDirs).
 //
 // The per-run half is deliberately os.Remove and not os.RemoveAll: it succeeds
 // only when the directory is empty, so a run that produced no artifact leaves
@@ -970,6 +972,7 @@ func (m *RunManager) cleanupRunEvidence(cfg *config.Config, runID string) {
 	reapLegacyEvidence(m.db, roots[0], policy, now, roots[1:]...)
 	m.reapWorktrees(wtPolicy, now)
 	reapRunLogs(m.db, m.paths.LogsDir(), policy, now)
+	reapRunTempDirs(m.db, m.paths)
 }
 
 // removeRunWorktree sweeps processes before deciding whether to remove the
@@ -2534,6 +2537,7 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
 	// Create executor with event broadcast.
 	runCtx, cancel := context.WithCancelCause(context.Background())
 	executor := pipeline.NewExecutor(m.db, m.paths, cfg, ag, execSteps, m.broadcast)
+	executor.SetTempDir(prepareRunTempDir(m.paths, run.ID))
 	executor.SetCIObservationTransition(m.transitionCIObservation)
 	executor.SetCIMonitorLifecycle(m.transitionCIMonitorLifecycle)
 	executor.SetCIWake(m.ciWake)

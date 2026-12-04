@@ -95,6 +95,8 @@ type Executor struct {
 	agent  agent.Agent
 	steps  []Step
 	skips  map[types.StepName]bool
+	// tempDir is the run's own temporary folder (SetTempDir).
+	tempDir string
 	// retrySource is the failed run Execute continues instead of starting the
 	// pipeline from the beginning (SetRetrySource).
 	retrySource string
@@ -261,6 +263,14 @@ func (e *Executor) SetGateClaimGuard(fn func() (release func(), ok bool)) {
 // subprocess in this run. A nil context preserves ambient behavior.
 func (e *Executor) SetForgeContext(ctx *forgecontext.Context) {
 	e.forge = ctx
+}
+
+// SetTempDir names the run's own temporary folder, which its owner created and
+// removes with the run. Every agent invocation and step command of the run
+// then names it in TMP, TEMP, TMPDIR and GOTMPDIR, unless the step names a
+// folder of its own there. Empty leaves the daemon's temporary folder in place.
+func (e *Executor) SetTempDir(dir string) {
+	e.tempDir = dir
 }
 
 // SetSkippedSteps configures steps that should be marked skipped without running.
@@ -1101,6 +1111,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 		// conversation directory from it - would otherwise decline on every tick
 		// of a RECOVERED park, which is the daemon-restart window it exists for.
 		EvidenceDir: e.runEvidenceDir(run.ID),
+		TempDir:     e.tempDir,
 		Log: func(message string) {
 			slog.Info("recovered approval gate reconciliation", "run_id", run.ID, "step", gate.step.Name(), "message", message)
 		},
@@ -1595,6 +1606,7 @@ func (e *Executor) sideLaneContext(ctx context.Context, run *db.Run, repo *db.Re
 	runCopy := *run
 	stepAgent := e.agent
 	if stepAgent != nil {
+		stepAgent = e.withRunTemp(stepAgent)
 		stepAgent = &timeoutAgent{inner: stepAgent, timeout: AgentTimeout(e.config), working: AgentWorkingTimeout(e.config)}
 		stepAgent = &gateStepBoundaryAgent{inner: stepAgent, phase: name}
 		stepAgent = &perfRecordingAgent{inner: stepAgent, db: e.db, runID: run.ID, stepName: name, round: func() int { return 1 }}
@@ -1612,6 +1624,7 @@ func (e *Executor) sideLaneContext(ctx context.Context, run *db.Run, repo *db.Re
 		StepResultID: sr.ID,
 		Shared:       &RunShared{},
 		EvidenceDir:  e.runEvidenceDir(run.ID),
+		TempDir:      e.tempDir,
 		SideLane:     true,
 		Log:          func(string) {},
 		LogChunk:     func(string) {},
@@ -1833,7 +1846,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 
 	stepAgent := e.agent
 	if stepAgent != nil {
-		stepAgent = &invocationFailureAgent{inner: stepAgent}
+		stepAgent = &invocationFailureAgent{inner: e.withRunTemp(stepAgent)}
 		// Default-by-construction invocation deadline so a step that calls
 		// Agent.Run directly cannot hang the run.
 		stepAgent = &timeoutAgent{inner: stepAgent, timeout: AgentTimeout(e.config), working: AgentWorkingTimeout(e.config)}
@@ -1895,6 +1908,7 @@ func (e *Executor) executeStep(ctx context.Context, step Step, sr *db.StepResult
 		Sessions:              e.sessions,
 		Shared:                e.shared,
 		EvidenceDir:           e.runEvidenceDir(run.ID),
+		TempDir:               e.tempDir,
 		Fixing:                state.fixing,
 		SkipFixExecution:      state.skipFixExecution,
 		FinalizingAnswers:     state.answering,

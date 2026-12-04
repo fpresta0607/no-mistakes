@@ -231,6 +231,14 @@ func (p *Paths) LogsDir() string { return filepath.Join(p.root, "logs") }
 func (p *Paths) RunLogDir(runID string) string {
 	return filepath.Join(p.root, "logs", runID)
 }
+
+// RunTempRoot holds one temporary folder per run (RunTempDir), inside the
+// daemon's own temporary folder, so whatever a run's agents and commands leave
+// there goes with the run instead of piling up in the shared folder (#510).
+func (p *Paths) RunTempRoot() string { return filepath.Join(p.root, "tmp", "runs") }
+func (p *Paths) RunTempDir(runID string) string {
+	return filepath.Join(p.RunTempRoot(), runID)
+}
 func (p *Paths) DaemonLog() string { return filepath.Join(p.root, "logs", "daemon.log") }
 
 // DaemonBootstrapLog captures service-manager output before the daemon logger

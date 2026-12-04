@@ -706,6 +706,7 @@ func recoverOnStartup(d *db.DB, p *paths.Paths, mgr *RunManager, layout *worktre
 		reapLegacyEvidence(d, roots[0], policy, now, roots[1:]...)
 	}
 	reapRunLogs(d, p.LogsDir(), policy, now)
+	reapRunTempDirs(d, p)
 	logStartupPhase("evidence_cleanup", evidenceStarted)
 	mgr.startup.complete("evidence_cleanup")
 
