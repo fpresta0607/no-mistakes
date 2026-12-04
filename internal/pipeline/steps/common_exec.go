@@ -179,8 +179,14 @@ func stepCmdContext(sctx *pipeline.StepContext, ctx context.Context, name string
 
 func stepEnvironment(sctx *pipeline.StepContext) []string {
 	var env []string
-	if len(sctx.Env) > 0 {
-		env = mergeEnv(sctx.Env)
+	extra := sctx.Env
+	if sctx.TempDir != "" {
+		// Ahead of sctx.Env, so a step that names a temporary folder of its
+		// own, as the Test step names its scratch, keeps it.
+		extra = append(pipeline.TempDirEnv(sctx.TempDir), sctx.Env...)
+	}
+	if len(extra) > 0 {
+		env = mergeEnv(extra)
 	}
 	if sctx.ForgeContext != nil && !sctx.ForgeContext.Environment.Empty() {
 		env = sctx.ForgeContext.Environment.Apply(env)

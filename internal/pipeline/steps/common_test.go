@@ -1123,6 +1123,35 @@ func TestStepEnvironment_AddsTheRunsAgentEnvAlongsideTheForgeOverlay(t *testing.
 	}
 }
 
+func TestStepEnvironment_NamesTheRunsTemporaryFolderUnlessTheStepNamesItsOwn(t *testing.T) {
+	t.Parallel()
+	runTemp := filepath.Join(t.TempDir(), "runs", "run-1")
+	scratch := filepath.Join(t.TempDir(), "nm-scratch")
+	tests := []struct {
+		name string
+		sctx *pipeline.StepContext
+		want string
+	}{
+		{"a command of the run", &pipeline.StepContext{TempDir: runTemp, Run: &db.Run{}}, runTemp},
+		{"the Test step's own scratch", &pipeline.StepContext{TempDir: runTemp, Env: []string{"TMP=" + scratch, "TEMP=" + scratch, "TMPDIR=" + scratch, "GOTMPDIR=" + scratch}, Run: &db.Run{}}, scratch},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := make(map[string]string)
+			for _, entry := range stepEnvironment(tc.sctx) {
+				if key, value, ok := strings.Cut(entry, "="); ok {
+					got[strings.ToUpper(key)] = value
+				}
+			}
+			for _, key := range []string{"TMP", "TEMP", "TMPDIR", "GOTMPDIR"} {
+				if got[key] != tc.want {
+					t.Errorf("%s = %q, want %q", key, got[key], tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestStepEnvironment_RunWithoutAgentEnvAndForgeKeepsTheAmbientEnvironment(t *testing.T) {
 	t.Parallel()
 	sctx := &pipeline.StepContext{Run: &db.Run{}}

@@ -137,6 +137,7 @@ func main() {
 	const gate = types.StepName("gate.rebase.temporary-files")
 	deadline := time.Now().Add(120 * time.Second)
 	isCompleted := false
+	runID := ""
 	for time.Now().Before(deadline) && !isCompleted {
 		for _, run := range h.Runs() {
 			if run.Branch != branch {
@@ -148,6 +149,7 @@ func main() {
 				}
 				if step.Status == types.StepStatusCompleted {
 					isCompleted = true
+					runID = run.ID
 					break
 				}
 				if step.Status == types.StepStatusAwaitingApproval || step.Status == types.StepStatusFailed {
@@ -176,7 +178,7 @@ func main() {
 	if err := json.Unmarshal(data, &created); err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(h.NMHome, "tmp")
+	want := filepath.Join(h.NMHome, "tmp", "runs", runID)
 	for _, key := range []string{"", "TEMP", "TMP", "TMPDIR", "GOTMPDIR"} {
 		if got := created[key]; !filepath.IsAbs(got) || filepath.Dir(got) != want {
 			t.Errorf("temporary file for %q = %q, want absolute file under %q outside %q", key, got, want, h.WorkDir)

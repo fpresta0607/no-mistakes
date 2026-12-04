@@ -164,6 +164,10 @@ When a push arrives via the post-receive hook:
 3. Streams events to any connected TUI clients and serves request/response state to AXI clients
 4. Cleans up the worktree when the run finishes (success or failure), subject to the retention rules below
 
+Every run also gets a temporary folder of its own, `~/.no-mistakes/tmp/runs/<runID>/`, which its agents and step commands see in `TMP`, `TEMP`, `TMPDIR` and `GOTMPDIR` (see [the environment reference](/no-mistakes/reference/environment/#tmp-temp-tmpdir-gotmpdir)).
+What tools leave there, such as Node's compile cache, Claude Code's task output, cached checkouts and Go test homes, goes with the run: when any run finishes, and again at startup, the daemon removes the temporary folder of every run that has reached a final state, and of any folder no run record names.
+A pending or running run's folder is never removed.
+
 An unresolved [`protected_paths`](/no-mistakes/reference/repo-config/#protected_paths) refusal preserves the index and working files across daemon shutdown, cancellation by a newer push, and crash recovery, including when trusted-config loading fails and the run cannot resume. This retention does not weaken recovery validation or keep a terminal run active: orphan-process cleanup and test-evidence expiry still apply. Successful completion of the refused step releases this protection; deliberate operator skip and abort retain their existing cleanup behavior.
 
 An unresolved [native agent safety refusal](/no-mistakes/reference/pipeline-steps/) preserves the index and working files the same way, and also keeps the run's step logs and evidence from expiry, since the operator inspects them before deciding.

@@ -153,6 +153,13 @@ A WSL launcher earlier on `PATH` is never a fallback.
 The Test prompt names the verified executable and directs the agent to invoke that exact path with `--noprofile --norc -o igncr` for existing Bash scripts, allowing CRLF checkouts without editing source.
 When verification fails, the prompt directs the agent to report Bash-dependent scenarios as `untested` with the missing prerequisite and continue checks using available native tools.
 
+## `TMP`, `TEMP`, `TMPDIR`, `GOTMPDIR`
+
+The daemon sets all four variables for every agent turn and step command of a run to that run's own temporary folder, `~/.no-mistakes/tmp/runs/<runID>/`.
+The daemon removes the folder once the run reaches a final state, so temporary files and caches tools keep there, such as Node's compile cache, never outlive the run.
+A step that names a folder of its own, as Test does below, keeps it.
+Work outside a run, and an agent adapter that does not pass the run's environment on, still uses the daemon's own temporary folder, `~/.no-mistakes/tmp/`.
+
 ## `TMP`, `TEMP`, `TMPDIR`, `GOTMPDIR` in Test
 
 Test sets all four variables for its commands and agent turns to one uniquely owned temporary directory outside the worktree and recorded evidence directory.

@@ -107,7 +107,11 @@ type StepContext struct {
 	// prompt and the PR step's publisher - names the same directory. Empty only
 	// in embeddings that never gather evidence.
 	EvidenceDir string
-	Env         []string // extra environment variables for subprocesses (used in tests)
+	// TempDir is the run's own temporary folder (Executor.SetTempDir), which
+	// step commands name in TMP, TEMP, TMPDIR and GOTMPDIR unless Env names
+	// another. Empty leaves the daemon's temporary folder in place.
+	TempDir string
+	Env     []string // extra environment variables for subprocesses (used in tests)
 	// UserIntent is a short, possibly-empty summary of what the change author
 	// was trying to accomplish. It's surfaced in step prompts so agents have
 	// context beyond the diff. Its authority depends on IntentSource: an
