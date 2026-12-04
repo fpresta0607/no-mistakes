@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -706,6 +707,81 @@ func TestEnsurePrepared_RestoresEmptyUntrackedDirectories(t *testing.T) {
 		if runtime.GOOS != "windows" && info.Mode().Perm() != mode {
 			t.Fatalf("untracked directory %q mode = %#o, want %#o", path, info.Mode().Perm(), mode)
 		}
+	}
+}
+
+// One git process per directory left a loaded Windows machine quiet for about
+// 20 minutes before preparation started (issue #511), so the snapshot's git
+// process count must not grow with the number of directories in the worktree.
+func TestPreparationSnapshot_GitProcessCountDoesNotGrowWithDirectories(t *testing.T) {
+	if testGitErr != nil {
+		t.Fatal(testGitErr)
+	}
+	type worktree struct {
+		dir, gateDir string
+		ctx          context.Context
+		empty        []string
+	}
+	setupWorktree := func(directoryCount int) worktree {
+		dir, baseSHA, headSHA := setupGitRepo(t)
+		if err := os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte("ignored-output/\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir, "ignored-output", "empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var empty []string
+		for i := range directoryCount {
+			path := filepath.Join(fmt.Sprintf("package-%d", i), "empty")
+			if err := os.MkdirAll(filepath.Join(dir, path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			empty = append(empty, path)
+		}
+		sctx := newPreparationTestContext(t, nil, dir, baseSHA, headSHA, config.Commands{})
+		return worktree{dir: dir, gateDir: sctx.GateDir, ctx: sctx.Ctx, empty: empty}
+	}
+	few, many := setupWorktree(1), setupWorktree(40)
+	binDir := fakeCLIBinDir(t)
+	linkTestBinary(t, binDir, "git")
+	logFile := filepath.Join(t.TempDir(), "git.log")
+	t.Setenv("FAKE_CLI_MODE", "git-passthrough")
+	t.Setenv("FAKE_CLI_REAL_GIT", testGitExecutable)
+	t.Setenv("FAKE_CLI_LOG", logFile)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	snapshotGitProcesses := func(tree worktree) int {
+		if err := os.WriteFile(logFile, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := snapshotPreparationState(tree.ctx, tree.dir, tree.gateDir)
+		if err != nil {
+			t.Fatalf("snapshot preparation state: %v", err)
+		}
+		t.Cleanup(snapshot.remove)
+		captured := make(map[string]bool)
+		for _, directory := range snapshot.repositories[0].directories {
+			captured[directory.path] = true
+		}
+		for _, path := range tree.empty {
+			if !captured[path] || !captured[filepath.Dir(path)] {
+				t.Fatalf("snapshot directories %v miss empty untracked directory %q or its parent", captured, path)
+			}
+		}
+		if captured["ignored-output"] || captured[filepath.Join("ignored-output", "empty")] {
+			t.Fatalf("snapshot directories %v include an ignored directory", captured)
+		}
+		invocations := strings.TrimSpace(readFile(t, logFile))
+		if invocations == "" {
+			t.Fatal("fake git logged no invocations, so the test did not exercise the snapshot")
+		}
+		return len(strings.Split(invocations, "\n"))
+	}
+
+	fewProcesses := snapshotGitProcesses(few)
+	manyProcesses := snapshotGitProcesses(many)
+
+	if manyProcesses != fewProcesses {
+		t.Fatalf("snapshot of %d directories started %d git processes, of %d directories %d; want the same count", len(many.empty)*2, manyProcesses, len(few.empty)*2, fewProcesses)
 	}
 }
 

@@ -448,7 +448,14 @@ func (s *preparationSnapshot) captureRepository(ctx context.Context, workDir, na
 	return nil
 }
 
+// captureEmptyUntrackedDirectories reads every ignored directory from one git
+// process before walking, because a git process per directory left a loaded
+// Windows machine quiet for about 20 minutes before preparation (issue #511).
 func captureEmptyUntrackedDirectories(ctx context.Context, workDir string, directories map[string]os.FileMode) error {
+	ignored, err := preparationIgnoredDirectories(ctx, workDir)
+	if err != nil {
+		return err
+	}
 	return filepath.WalkDir(workDir, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -463,11 +470,7 @@ func captureEmptyUntrackedDirectories(ctx context.Context, workDir string, direc
 		if rel == ".git" {
 			return filepath.SkipDir
 		}
-		ignored, err := preparationPathIgnored(ctx, workDir, rel)
-		if err != nil {
-			return err
-		}
-		if ignored {
+		if ignored[rel] {
 			return filepath.SkipDir
 		}
 		entries, err := os.ReadDir(path)
@@ -495,15 +498,20 @@ func captureUntrackedDirectoryAncestors(workDir, path string, directories map[st
 	return nil
 }
 
-func preparationPathIgnored(ctx context.Context, workDir, path string) (bool, error) {
-	_, err := git.RunRaw(ctx, workDir, "check-ignore", "--quiet", "--", path)
-	if err == nil {
-		return true, nil
+// preparationIgnoredDirectories lists the worktree's ignored directories, each
+// collapsed to its topmost ignored directory, keyed by native relative path.
+func preparationIgnoredDirectories(ctx context.Context, workDir string) (map[string]bool, error) {
+	out, err := git.RunRaw(ctx, workDir, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("list ignored directories: %w", err)
 	}
-	if strings.Contains(err.Error(), "exit status 1") {
-		return false, nil
+	ignored := make(map[string]bool)
+	for _, entry := range strings.Split(string(out), "\x00") {
+		if directory, isDirectory := strings.CutSuffix(entry, "/"); isDirectory {
+			ignored[filepath.FromSlash(directory)] = true
+		}
 	}
-	return false, err
+	return ignored, nil
 }
 
 func (s preparationSnapshot) restore(ctx context.Context) error {
