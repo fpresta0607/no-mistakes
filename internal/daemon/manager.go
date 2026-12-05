@@ -1008,13 +1008,19 @@ func (m *RunManager) removeRunWorktree(repoID, runID, gateDir, wtDir, reason str
 		slog.Warn("preserving run worktree", "run_id", runID, "path", wtDir, "reason", refusal)
 		return
 	}
+	ctx := context.Background()
 	if run != nil {
-		if reason := terminalWorktreeSourceReason(context.Background(), m.db, runID, wtDir); reason != "" {
+		ctx, err = managedWorktreeGitContext(ctx, m.db, runID)
+		if err != nil {
+			slog.Warn("preserving run worktree: cannot read authored admission", "run_id", runID, "error", err)
+			return
+		}
+		if reason := terminalWorktreeSourceReason(ctx, m.db, runID, wtDir); reason != "" {
 			slog.Warn("preserving run worktree", "run_id", runID, "path", wtDir, "reason", reason)
 			return
 		}
 	}
-	if err := git.WorktreeRemove(context.Background(), gateDir, wtDir); err != nil {
+	if err := git.WorktreeRemove(ctx, gateDir, wtDir); err != nil {
 		slog.Warn("failed to remove run worktree", "reason", reason, "run_id", runID, "path", wtDir, "error", err)
 	}
 }

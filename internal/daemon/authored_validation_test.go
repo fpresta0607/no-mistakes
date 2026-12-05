@@ -39,6 +39,7 @@ import (
 type authoredFixtureStep struct {
 	name  types.StepName
 	calls *atomic.Int32
+	err   error
 }
 
 func TestAuthoredPublicationProofChecksLiveProviderFactsAndRefusesRaces(t *testing.T) {
@@ -1120,6 +1121,68 @@ func TestAuthoredPendingReplayRunsValidationWithAnEmptyObjectOverride(t *testing
 	}
 }
 
+func TestFailedAuthoredReplayClearsCleanWorktreeWithAnEmptyObjectOverride(t *testing.T) {
+	manager, database, _, event, _ := pendingAuthoredCancellationFixture(t, false)
+	var calls atomic.Int32
+	reviewErr := errors.New("fixture Review failed")
+	manager.steps = func() []pipeline.Step {
+		return []pipeline.Step{&authoredFixtureStep{name: types.StepReview, calls: &calls, err: reviewErr}}
+	}
+	t.Setenv("GIT_OBJECT_DIRECTORY", t.TempDir())
+	params := ipc.ValidateAuthoredParams{Request: event.Request, CallerDir: event.Request.CallerDir}
+	result, err := manager.validateAuthored(t.Context(), params, os.Getpid())
+	if err != nil || result == nil || !result.Started || result.Receipt.RunID != event.ChildID {
+		t.Fatalf("exact replay = %+v, %v", result, err)
+	}
+	if child := waitForRunTerminalState(t, database, event.ChildID); child.Status != types.RunFailed || calls.Load() != 1 {
+		t.Fatalf("replay status = %s, Review calls = %d", child.Status, calls.Load())
+	}
+	manager.wg.Wait()
+	child, err := database.GetRun(event.ChildID)
+	if err != nil || child == nil || child.TerminalSourceState == nil || *child.TerminalSourceState != "clean:"+event.Request.CandidateSHA {
+		t.Fatalf("failed replay did not retain the clean candidate observation: %+v, %v", child, err)
+	}
+	if _, err := os.Stat(event.InitialChild.WorktreePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("clean failed worktree was not removed: %v", err)
+	}
+}
+
+func TestAuthoredCrashRecoveryAnchorsCandidateWithAnEmptyObjectOverride(t *testing.T) {
+	manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t, true)
+	candidate := event.Request.CandidateSHA
+	workDir := event.InitialChild.WorktreePath()
+	if err := git.WorktreeAdd(t.Context(), gate, workDir, candidate); err != nil {
+		t.Fatal(err)
+	}
+	published := db.PushBinding{
+		HeadSHA: event.Snapshot.Run.HeadSHA, TargetKind: "upstream",
+		TargetFingerprint: branchsync.TargetFingerprint(repo.PushURL()), Ref: "refs/heads/feature",
+	}
+	if err := database.UpdateRunPushBinding(event.ChildID, published); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("restart under object override", func(t *testing.T) {
+		t.Setenv("GIT_OBJECT_DIRECTORY", t.TempDir())
+		verifiedHeads := preserveStaleRunHeads(database, manager.paths, nil)
+		if head := verifiedHeads[event.ChildID]; head != candidate {
+			t.Fatalf("verified crash head = %q, want %s", head, candidate)
+		}
+		if _, err := database.RecoverStaleRunsExcept("daemon crashed during execution", nil, verifiedHeads); err != nil {
+			t.Fatal(err)
+		}
+		if skip, reason := skipWorktreeCleanup(t.Context(), database, event.ChildID, workDir); skip {
+			t.Fatalf("startup kept the clean anchored checkout: %s", reason)
+		}
+		child, err := database.GetRun(event.ChildID)
+		if err != nil || child == nil || child.Status != types.RunFailed || child.HeadSHA != candidate || child.TerminalHeadVerifiedAt == nil || child.TerminalSourceState == nil || *child.TerminalSourceState != "clean:"+candidate {
+			t.Fatalf("crash-terminalized child = %+v, %v", child, err)
+		}
+	})
+	if head, err := git.ResolveRef(t.Context(), gate, custody.RecoveryRef(event.ChildID)); err != nil || head != candidate {
+		t.Fatalf("gate recovery anchor after removing the override = %q, %v", head, err)
+	}
+}
+
 func blockPendingCancellationAnchor(t *testing.T, event *db.ValidationAdmission, gate string) (entered, blocked string) {
 	t.Helper()
 	markers := t.TempDir()
@@ -1705,6 +1768,9 @@ func authoredTerminalAdoptionFixture(t *testing.T, factory StepFactory) (*RunMan
 func (step *authoredFixtureStep) Name() types.StepName { return step.name }
 func (step *authoredFixtureStep) Execute(*pipeline.StepContext) (*pipeline.StepOutcome, error) {
 	step.calls.Add(1)
+	if step.err != nil {
+		return nil, step.err
+	}
 	return &pipeline.StepOutcome{}, nil
 }
 
