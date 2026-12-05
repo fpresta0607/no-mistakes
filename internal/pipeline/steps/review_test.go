@@ -283,7 +283,7 @@ func TestReviewStep_PiStreamingDeadlineAndIndependentExit(t *testing.T) {
 				t.Fatal(err)
 			}
 			if run.Status != types.RunFailed || run.ReviewApprovedHeadSHA != nil || run.Error == nil {
-				t.Fatalf("status = %s, approved head = %v, error = %v, want failed review without approval", run.Status, run.ReviewApprovedHeadSHA, run.Error)
+				t.Fatalf("status = %s, approved head = %q, error = %q, want failed review without approval", run.Status, deref(run.ReviewApprovedHeadSHA), deref(run.Error))
 			}
 			report := *run.Error
 			if tc.wantBudget {
