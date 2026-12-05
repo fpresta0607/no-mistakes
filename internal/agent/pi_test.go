@@ -873,6 +873,44 @@ func TestPiAgent_CompletedProviderFailureStaysExhaustedDuringRecording(t *testin
 	}
 }
 
+func TestPiAgent_ProviderFailureStaysExhaustedDuringPipeDrain(t *testing.T) {
+	const assistantError = `{"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":"HTTP 503"}]}`
+	for _, tc := range []struct {
+		name, posix, windows string
+	}{
+		{"exit status", "echo 'HTTP 503' >&2\nexit 7\n", "echo HTTP 503 1>&2\r\nexit /b 7\r\n"},
+		{"terminal assistant error", "cat events\n", "type events\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "events"), []byte(assistantError+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			bin := writeFakePi(t, dir, "#!/bin/sh\ncat >/dev/null\necho draining >&2\nwhile [ ! -f reading ]; do sleep 0.02; done\n"+tc.posix,
+				"@echo off\r\nmore >nul\r\necho draining 1>&2\r\n:wait\r\nif not exist reading goto wait\r\n"+tc.windows)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			attempts := 0
+			opts := RunOpts{CWD: dir, Prompt: "review"}
+			opts.OnAttempt = func(Attempt) { attempts++ }
+			opts.OnLifecycle = func(event LifecycleEvent) {
+				if event.Phase == LifecyclePhaseActivity {
+					if err := os.WriteFile(filepath.Join(dir, "reading"), nil, 0o600); err != nil {
+						t.Error(err)
+					}
+					<-ctx.Done()
+				}
+			}
+
+			_, err := (&piAgent{bin: bin}).Run(ctx, opts)
+
+			if attempts != 1 || !errors.Is(err, context.DeadlineExceeded) || !IsTerminalProviderError(err) || !strings.Contains(err.Error(), "HTTP 503") {
+				t.Fatalf("after %d attempts, error = %v, want the deadline and the exhausted provider failure", attempts, err)
+			}
+		})
+	}
+}
+
 func TestPiAgent_RunCancelledByContext(t *testing.T) {
 	dir := t.TempDir()
 	bin := writeFakePi(t, dir, `#!/bin/sh

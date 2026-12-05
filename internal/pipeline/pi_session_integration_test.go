@@ -13,21 +13,17 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 )
 
-// writeFakePiExecutable materializes a fake `pi` binary for the pipeline
-// package's adapter-integration test. It mirrors the POSIX/Windows dual
-// fixture shape used by internal/agent's Pi tests.
-func writeFakePiExecutable(t *testing.T, dir, posixScript, windowsScript string) string {
+func writeFakeAgentExecutable(t *testing.T, dir, name, posixScript, windowsScript string) string {
 	t.Helper()
 
-	name := "pi"
 	script := posixScript
 	if runtime.GOOS == "windows" {
-		name = "pi.cmd"
+		name += ".cmd"
 		script = windowsScript
 	}
 	bin := filepath.Join(dir, name)
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake pi: %v", err)
+		t.Fatalf("write fake %s: %v", name, err)
 	}
 	return bin
 }
@@ -42,7 +38,7 @@ func TestPiDeadlineDuringRecordingKeepsStreamEvidence(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "events"), []byte(events), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bin := writeFakePiExecutable(t, dir, "#!/bin/sh\ncat >/dev/null\ncat events\n", "@echo off\r\nmore >nul\r\ntype events\r\n")
+	bin := writeFakeAgentExecutable(t, dir, "pi", "#!/bin/sh\ncat >/dev/null\ncat events\n", "@echo off\r\nmore >nul\r\ntype events\r\n")
 	pi, err := agent.New("pi", bin, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +91,49 @@ func TestPiDeadlineDuringRecordingKeepsStreamEvidence(t *testing.T) {
 	}
 }
 
+func TestPiFallbackDeadlineKeepsEvidenceBeforeLongSchemaError(t *testing.T) {
+	dir := t.TempDir()
+	diagnostic := "Invalid json schema: " + strings.Repeat("unsupported array ", 40) + "diagnostic tail"
+	codexBin := writeFakeAgentExecutable(t, dir, "codex", "#!/bin/sh\ncat >/dev/null\necho '"+diagnostic+"' >&2\nexit 1\n",
+		"@echo off\r\nmore >nul\r\necho "+diagnostic+" 1>&2\r\nexit /b 1\r\n")
+	codex, err := agent.New("codex", codexBin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const events = `{"type":"tool_execution_start"}
+{"type":"tool_execution_update","partialResult":{"content":"private progress"}}
+{"type":"tool_execution_end"}
+{"type":"agent_end","messages":[{"role":"assistant","content":"finished"}]}
+`
+	if err := os.WriteFile(filepath.Join(dir, "events"), []byte(events), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	piBin := writeFakeAgentExecutable(t, dir, "pi", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 0.1.0; exit; fi\ncat >/dev/null\ncat events\nsleep 30\n",
+		"@echo off\r\nif \"%1\"==\"--version\" (echo 0.1.0 & exit /b 0)\r\nmore >nul\r\ntype events\r\nping -n 31 127.0.0.1 >nul\r\n")
+	pi, err := agent.New("pi", piBin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backstop := &timeoutAgent{inner: agent.NewFallback([]agent.Agent{codex, pi}), timeout: time.Minute}
+	sctx := &StepContext{Agent: backstop}
+	for name, run := range map[string]func(context.Context, agent.RunOpts) (*agent.Result, error){
+		"step": sctx.RunAgentContext, "direct": backstop.Run,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			deadline := errors.New("review deadline")
+			ctx, cancel := context.WithTimeoutCause(context.Background(), 3*time.Second, deadline)
+			defer cancel()
+			result, err := run(ctx, agent.RunOpts{CWD: dir, Prompt: "review", JSONSchema: []byte(`{"type":"object","properties":{"findings":{"type":"array","items":{"type":"string"}}}}`)})
+			const evidence = "pi stream: tool starts=1, tool updates=1, tool ends=1, output tool=absent, agent_end=observed"
+			if result != nil || !errors.Is(err, deadline) || !agent.IsTerminalProviderError(err) || strings.Count(err.Error(), evidence) != 1 ||
+				!strings.Contains(err.Error(), "codex structured-output incompatibility") || strings.Contains(err.Error(), "diagnostic tail") || strings.Contains(err.Error(), "private progress") {
+				t.Fatalf("result = %+v, error = %v, want the deadline with Pi's evidence and the bounded Codex rejection", result, err)
+			}
+		})
+	}
+}
+
 // TestRunSessions_PiAdapterPersistsAndFallsBack drives the real piAgent
 // (backed by a fake pi executable) through RunSessions to prove the
 // adapter-specific contract the generic fake-based tests cannot: Pi's minted
@@ -108,7 +147,7 @@ func TestRunSessions_PiAdapterPersistsAndFallsBack(t *testing.T) {
 		id3 = "019ff2f3-5f31-744b-90b8-679074ff7683"
 	)
 	dir := t.TempDir()
-	bin := writeFakePiExecutable(t, dir, `#!/bin/sh
+	bin := writeFakeAgentExecutable(t, dir, "pi", `#!/bin/sh
 set -eu
 cat > /dev/null
 req=""

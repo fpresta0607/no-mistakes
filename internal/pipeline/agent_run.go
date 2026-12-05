@@ -731,11 +731,11 @@ func (a *timeoutAgent) Run(ctx context.Context, opts agent.RunOpts) (*agent.Resu
 		if cause == nil {
 			return result, err
 		}
+		if direct != nil && direct.adapterEvidence != "" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, diagnoseAgentTimeout(cause.Error(), "", direct, err, cause)
+		}
 		if err == nil {
 			err = cause
-		}
-		if direct != nil && direct.adapterEvidence != "" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			err = fmt.Errorf("%s; %w", direct.adapterEvidence, err)
 		}
 		return nil, err
 	}

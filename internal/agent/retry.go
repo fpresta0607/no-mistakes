@@ -98,31 +98,28 @@ func runWithRetry(
 			name, left.Round(time.Millisecond), lastDuration.Round(time.Millisecond), lastErr)
 	}
 	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if attempt > 0 {
-			var probe providerProbe
-			if resolveProbe != nil && providerUnreachableLabels[lastLabel] {
-				probe = resolveProbe()
+		var probe providerProbe
+		if attempt > 0 && resolveProbe != nil && providerUnreachableLabels[lastLabel] {
+			probe = resolveProbe()
+		}
+		if probe != nil {
+			emitAgentRetry(opts, name, lastLabel, attempt+1, maxRetries+1)
+			if err := awaitProvider(ctx, opts, name, probe, lastErr); err != nil {
+				return lastResult, err
 			}
-			if probe == nil {
-				if err := budgetForRetry(); err != nil {
-					return lastResult, &exhaustedTransientRetries{err: err}
-				}
+		} else if attempt > 0 {
+			if err := budgetForRetry(); err != nil {
+				return lastResult, &exhaustedTransientRetries{err: err}
 			}
-			if ctx.Err() != nil {
+			if name == "pi" && ctx.Err() != nil {
 				return lastResult, lastErr
 			}
 			emitAgentRetry(opts, name, lastLabel, attempt+1, maxRetries+1)
-			if probe != nil {
-				if err := awaitProvider(ctx, opts, name, probe, lastErr); err != nil {
-					return lastResult, err
-				}
-			} else {
-				if err := transientBackoff(ctx, attempt); err != nil {
-					return lastResult, err
-				}
-				if err := budgetForRetry(); err != nil {
-					return lastResult, &exhaustedTransientRetries{err: err}
-				}
+			if err := transientBackoff(ctx, attempt); err != nil {
+				return lastResult, err
+			}
+			if err := budgetForRetry(); err != nil {
+				return lastResult, &exhaustedTransientRetries{err: err}
 			}
 		}
 		startedAt := time.Now()
@@ -138,7 +135,7 @@ func runWithRetry(
 		if !retry {
 			return result, err
 		}
-		if recoverRetry != nil && ctx.Err() == nil {
+		if recoverRetry != nil {
 			recoverRetry(label)
 		}
 		lastErr = err

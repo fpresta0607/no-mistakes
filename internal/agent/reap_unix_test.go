@@ -525,6 +525,21 @@ func TestPiAgent_DeadlineDuringPipeCleanupReportsAgentEnd(t *testing.T) {
 	}
 }
 
+func TestPiAgent_ProviderExitSurvivesForcedStdoutClose(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncat >/dev/null\n" + escapedStdoutHolder(t, dir) + "echo 'HTTP 503' >&2\nexit 7\n"
+	bin := writeFakePi(t, dir, script, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	_, err := (&piAgent{bin: bin}).Run(ctx, RunOpts{CWD: dir, Prompt: "review"})
+
+	var exitErr *exec.ExitError
+	if !errors.Is(err, context.DeadlineExceeded) || !IsTerminalProviderError(err) || !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Fatalf("error = %v, want the independent provider exit and insufficient time for a retry", err)
+	}
+}
+
 // Without a captured result, the real read failure is reported - not the
 // WaitDelay expiry that hid it - and the error says so.
 func TestNativeAgents_UnfinishedRunKeepsParseErrorOverWaitDelay(t *testing.T) {

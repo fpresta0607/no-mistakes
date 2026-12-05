@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -51,14 +52,31 @@ func (a *piAgent) NeutralizesGateInstructions() bool {
 }
 
 func (a *piAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) {
-	return runWithRetry(ctx, "pi", opts, claudeMaxRetries, classifyTransient, nil, nil, func() (*Result, error) {
+	var directEvidence string
+	if opts.TimeoutEvidence == nil {
+		opts.TimeoutEvidence = &directEvidence
+	}
+	result, err := runWithRetry(ctx, "pi", opts, claudeMaxRetries, classifyTransient, nil, nil, func() (*Result, error) {
 		return a.runStructured(ctx, opts)
 	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if err == nil {
+			result = nil
+		}
+		if !errors.Is(err, ctxErr) {
+			err = errors.Join(err, ctxErr)
+		}
+		if directEvidence != "" {
+			err = fmt.Errorf("%s; %w", directEvidence, err)
+		}
+	}
+	return result, err
 }
 
 func (a *piAgent) Close() error { return nil }
 
 func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (result *Result, runErr error) {
+	*opts.TimeoutEvidence = ""
 	if opts.Session != nil && opts.Session.ID != "" && !isPiSessionID(opts.Session.ID) {
 		// Pi accepts a path or partial UUID for --session. no-mistakes persists
 		// only the full UUID that Pi minted, so corrupt local metadata cannot
@@ -66,21 +84,16 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (resul
 		return nil, fmt.Errorf("invalid pi session identity")
 	}
 	var pid int
+	var wasCanceled bool
 	pp := &piParser{onChunk: opts.OnChunk}
 	defer func() {
 		if pid == 0 {
 			return
 		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			if runErr == nil {
-				result, runErr = pp.failedResult(), ctxErr
-			} else if !errors.Is(runErr, ctxErr) {
-				runErr = errors.Join(runErr, ctxErr)
-			}
-			runErr = fmt.Errorf("%s; %w", pp.streamSummary(), runErr)
-		} else if opts.TimeoutEvidence != nil {
-			*opts.TimeoutEvidence = pp.streamSummary()
+		if ctxErr := ctx.Err(); ctxErr != nil && (runErr == nil || wasCanceled) && !errors.Is(runErr, ctxErr) {
+			result, runErr = pp.failedResult(), errors.Join(runErr, ctxErr)
 		}
+		*opts.TimeoutEvidence = pp.streamSummary()
 		emitAgentExited(opts, "pi", pid, runErr)
 	}()
 	args := a.buildArgs(opts.Session)
@@ -96,6 +109,12 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (resul
 	cmd.Dir = opts.CWD
 	cmd.Env = a.gitSafeEnv(opts.CWD, opts.Env)
 	shellenv.ConfigureShellCommand(cmd)
+	cancelProcess := cmd.Cancel
+	cmd.Cancel = func() error {
+		err := cancelProcess()
+		wasCanceled = err == nil
+		return err
+	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -124,7 +143,8 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (resul
 
 	if err := pp.parse(ctx, started.stdout); err != nil {
 		err = started.waitAfterParseError(err)
-		if !started.closedByWaitDelay(err) || !pp.agentEnded {
+		var exitErr *exec.ExitError
+		if !errors.Is(err, os.ErrClosed) || (!pp.agentEnded && !errors.As(started.wait(), &exitErr)) {
 			stderrWG.Wait()
 			err = errors.Join(err, piStdinError(<-stdinErrCh))
 			return pp.failedResult(), fmt.Errorf("pi parse events (result received: %t): %w", pp.agentEnded, err)
