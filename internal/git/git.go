@@ -75,7 +75,7 @@ func RunBare(ctx context.Context, bareDir string, args ...string) (string, error
 		return "", err
 	}
 	gitDir := "--git-dir=" + bareDir
-	env := nonInteractiveEnvForContext(ctx, bareDir)
+	env := nonInteractiveEnvForContext(WithRepositoryObjects(ctx), bareDir)
 	commonDir, err := runGitWithEnv(ctx, bareDir, env, "", gitDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return "", err

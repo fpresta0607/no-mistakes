@@ -967,10 +967,13 @@ func TestAuthoredPendingAdmissionStaysIdleAcrossStartupAndCanBeCancelled(t *test
 	}
 }
 
-func pendingAuthoredCancellationFixture(t *testing.T) (*RunManager, *db.DB, *db.Repo, *db.ValidationAdmission, string) {
+func pendingAuthoredCancellationFixture(t *testing.T, shouldImportCandidate bool) (*RunManager, *db.DB, *db.Repo, *db.ValidationAdmission, string) {
 	t.Helper()
-	manager, database, repo, params, gate := authoredAdmissionFixture(t, nil)
-	gitCmd(t, gate, "fetch", "--no-tags", "--no-write-fetch-head", repo.WorkingPath, params.Request.CandidateSHA)
+	review := &mockPassStep{name: types.StepReview}
+	manager, database, repo, params, gate := authoredAdmissionFixture(t, func() []pipeline.Step { return []pipeline.Step{review} })
+	if shouldImportCandidate {
+		gitCmd(t, gate, "fetch", "--no-tags", "--no-write-fetch-head", repo.WorkingPath, params.Request.CandidateSHA)
+	}
 	snapshot, err := database.ReadTerminalSnapshot(params.Request.PredecessorID)
 	if err != nil {
 		t.Fatal(err)
@@ -982,7 +985,7 @@ func pendingAuthoredCancellationFixture(t *testing.T) (*RunManager, *db.DB, *db.
 	}
 	event, _, err := database.AcceptValidationAdmission(t.Context(), db.ValidationAdmission{
 		Request: params.Request, Snapshot: *snapshot, AssertionProof: proof,
-		WorktreeRoot: filepath.Dir(manager.paths.WorktreeDir(repo.ID, "pending")), Operator: "fixture",
+		WorktreeRoot: filepath.Dir(manager.paths.WorktreeDir(repo.ID, "pending")), Operator: "fixture", Steps: []types.StepName{types.StepReview},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -991,7 +994,7 @@ func pendingAuthoredCancellationFixture(t *testing.T) (*RunManager, *db.DB, *db.
 }
 
 func TestAuthoredPendingCancellationRefusesAnIncompleteGateInsideACheckout(t *testing.T) {
-	manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t)
+	manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t, true)
 	gatePaths := manager.paths
 	manager.paths = paths.WithRoot(filepath.Join(repo.WorkingPath, "nested-nm-home"))
 	if err := os.MkdirAll(manager.paths.RepoDir(repo.ID), 0o755); err != nil {
@@ -1023,7 +1026,7 @@ func TestAuthoredPendingCancellationRefusesAnIncompleteGateInsideACheckout(t *te
 }
 
 func TestAuthoredPendingCancellationRefusesARedirectedCommonDirectory(t *testing.T) {
-	manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t)
+	manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t, true)
 	backup := filepath.Join(t.TempDir(), "backup.git")
 	gitCmd(t, "", "init", "--bare", backup)
 	gitCmd(t, backup, "fetch", "--no-tags", "--no-write-fetch-head", repo.WorkingPath, event.Request.CandidateSHA)
@@ -1051,6 +1054,43 @@ func TestAuthoredPendingCancellationRefusesARedirectedCommonDirectory(t *testing
 	}
 }
 
+func TestAuthoredPendingCancellationAndReplayUseTheGateObjectStore(t *testing.T) {
+	for _, variable := range []string{"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} {
+		t.Run(variable, func(t *testing.T) {
+			manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t, false)
+			candidate := event.Request.CandidateSHA
+			ref := "refs/no-mistakes/authored-candidate/" + event.ID
+			if _, err := git.Run(t.Context(), gate, "cat-file", "-t", candidate); err == nil {
+				t.Fatal("fixture candidate was already in the gate")
+			}
+			t.Run("with override", func(t *testing.T) {
+				t.Setenv(variable, filepath.Join(repo.WorkingPath, ".git", "objects"))
+				if err := manager.HandleCancel(t.Context(), event.ChildID); err == nil || !strings.Contains(err.Error(), "verify candidate commit") {
+					t.Fatalf("cancel with candidate only in the override store = %v", err)
+				}
+				if err := database.ValidatePendingAdmission(event); err != nil {
+					t.Fatalf("refused cancellation changed the pending child: %v", err)
+				}
+				if _, exists, err := git.DirectRefTarget(t.Context(), gate, ref); err != nil || exists {
+					t.Fatalf("cancel wrote an anchor: exists=%v, err=%v", exists, err)
+				}
+				params := ipc.ValidateAuthoredParams{Request: event.Request, CallerDir: event.Request.CallerDir}
+				result, err := manager.validateAuthored(t.Context(), params, os.Getpid())
+				if err != nil || result == nil || !result.Started || result.Receipt.RunID != event.ChildID {
+					t.Fatalf("exact replay with the override = %+v, %v", result, err)
+				}
+				if child := waitForRunTerminalState(t, database, event.ChildID); child.Status != types.RunCompleted {
+					t.Fatalf("replayed child status = %s", child.Status)
+				}
+				manager.wg.Wait()
+			})
+			if head, err := git.ResolveRef(t.Context(), gate, ref); err != nil || head != candidate {
+				t.Fatalf("gate anchor after removing the override = %q, %v", head, err)
+			}
+		})
+	}
+}
+
 func blockPendingCancellationAnchor(t *testing.T, event *db.ValidationAdmission, gate string) (entered, blocked string) {
 	t.Helper()
 	markers := t.TempDir()
@@ -1071,7 +1111,7 @@ func blockPendingCancellationAnchor(t *testing.T, event *db.ValidationAdmission,
 }
 
 func TestAuthoredPendingCancellationHonorsTheIPCDeadlineDuringAnchorWrite(t *testing.T) {
-	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t)
+	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t, true)
 	entered, blocked := blockPendingCancellationAnchor(t, event, gate)
 	server := ipc.NewServer()
 	registerHandlers(server, manager, database, func() {})
@@ -1107,7 +1147,7 @@ func TestAuthoredPendingCancellationHonorsTheIPCDeadlineDuringAnchorWrite(t *tes
 }
 
 func TestAuthoredPendingCancellationLeavesTheChildPendingAfterClientDisconnect(t *testing.T) {
-	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t)
+	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t, true)
 	entered, blocked := blockPendingCancellationAnchor(t, event, gate)
 	server := ipc.NewServer()
 	requestContext := make(chan context.Context, 1)

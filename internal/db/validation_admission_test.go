@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -139,6 +140,66 @@ func TestPendingValidationCancellationRollsBackWhenTheCommitIsRefused(t *testing
 	}
 	if err := database.ValidatePendingAdmission(event); err != nil {
 		t.Fatalf("refusing the commit changed the pending child: %v", err)
+	}
+}
+
+func TestPendingValidationTerminalizationWaitsForAnUnrelatedWriter(t *testing.T) {
+	for _, status := range []types.RunStatus{types.RunCancelled, types.RunFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			database, proposal := admissionFixture(t)
+			event, _, err := database.AcceptValidationAdmission(t.Context(), proposal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			otherRun, err := database.InsertRun(proposal.Request.RepoID, "unrelated", proposal.Snapshot.Run.HeadSHA, proposal.Snapshot.Run.BaseSHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var path string
+			if err := database.sql.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			writer, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			custodyWrite, err := writer.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer custodyWrite.Rollback()
+			if _, err := custodyWrite.ExecContext(t.Context(), `UPDATE runs SET custody_returned_at = ? WHERE id = ?`, int64(123), otherRun.ID); err != nil {
+				t.Fatal(err)
+			}
+			finished := make(chan error, 1)
+			go func() {
+				if status == types.RunCancelled {
+					finished <- database.CancelPendingValidationAdmission(t.Context(), event.ChildID, nil)
+					return
+				}
+				finished <- database.FailPendingValidationAdmission(event.ChildID, "worktree setup failed")
+			}()
+			select {
+			case err := <-finished:
+				t.Fatalf("terminalization returned while the unrelated writer held its transaction: %v", err)
+			case <-time.After(250 * time.Millisecond):
+			}
+			if err := custodyWrite.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-finished; err != nil {
+				t.Fatalf("terminalize after unrelated custody write: %v", err)
+			}
+			child, err := database.GetRun(event.ChildID)
+			if err != nil || child == nil || child.Status != status {
+				t.Fatalf("pending child did not become %s: %+v, %v", status, child, err)
+			}
+			otherRun, err = database.GetRun(otherRun.ID)
+			if err != nil || otherRun == nil || otherRun.CustodyReturnedAt == nil || *otherRun.CustodyReturnedAt != 123 {
+				t.Fatalf("unrelated custody write was lost: %+v, %v", otherRun, err)
+			}
+		})
 	}
 }
 

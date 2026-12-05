@@ -68,7 +68,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 	// authoredStageTimeout bounds each stage. Each stage is named as it starts,
 	// so an admission that runs out of time reports where the time went instead
 	// of naming whichever call happened to check the deadline next.
-	admissionCtx, cancelAdmission := admissionContext(ctx)
+	admissionCtx, cancelAdmission := admissionContext(git.WithRepositoryObjects(ctx))
 	defer cancelAdmission()
 	endUnderWay := m.underWay.begin(authoredUnderWayKey(request.PredecessorID))
 	admissionStart := time.Now()
@@ -248,7 +248,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		}
 		enterStage("importing the authored commit")
 		// Import only the exact object, without changing a branch, tracking ref or FETCH_HEAD.
-		if _, err := git.Run(ctx, gateDir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", request.CallerDir, request.CandidateSHA); err != nil {
+		if _, err := git.RunBare(ctx, gateDir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", request.CallerDir, request.CandidateSHA); err != nil {
 			return "", fmt.Errorf("read exact authored commit from caller: %w", err)
 		}
 		candidateConfig := &config.RepoConfig{}

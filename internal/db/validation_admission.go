@@ -168,6 +168,7 @@ func readValidationAdmission(row *sql.Row) (*ValidationAdmission, error) {
 }
 
 const validationAdmissionColumns = `id, predecessor_id, child_id, request_digest, event_json`
+const reserveValidationAdmissionWriter = `INSERT INTO validation_admissions (predecessor_id, id, child_id, request_digest, event_json) SELECT '', '', '', '', '' WHERE 0`
 
 func (d *DB) GetValidationAdmission(predecessorID string) (*ValidationAdmission, error) {
 	return readValidationAdmission(d.sql.QueryRow(`SELECT `+validationAdmissionColumns+` FROM validation_admissions WHERE predecessor_id = ?`, predecessorID))
@@ -195,7 +196,7 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 	}
 	defer tx.Rollback()
 	// Acquire SQLite's write reservation before checking for a competing launch.
-	if _, err := tx.Exec(`INSERT INTO validation_admissions (predecessor_id, id, child_id, request_digest, event_json) SELECT '', '', '', '', '' WHERE 0`); err != nil {
+	if _, err := tx.ExecContext(ctx, reserveValidationAdmissionWriter); err != nil {
 		return nil, false, err
 	}
 	current, err := readTerminalSnapshot(ctx, tx, proposal.Request.PredecessorID)
@@ -448,6 +449,9 @@ func (d *DB) endPendingValidationAdmission(ctx context.Context, runID string, st
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, reserveValidationAdmissionWriter); err != nil {
+		return err
+	}
 	if _, err := readPendingValidationAdmission(ctx, tx, runID); err != nil {
 		return err
 	}
