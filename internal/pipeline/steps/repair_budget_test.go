@@ -248,13 +248,13 @@ func TestReviewLoop_RepairAtItsBudgetParksWithItsWorkKept(t *testing.T) {
 			name:      "a silent repair",
 			loop:      &repairCutLoop{},
 			cfg:       &config.Config{ReviewAgentTimeout: 500 * time.Millisecond},
-			wantBound: "silent budget",
+			wantBound: "absolute deadline; no still-working cap is set",
 		},
 		{
 			name:      "a repair still producing output",
 			loop:      &repairCutLoop{isStreaming: true},
 			cfg:       &config.Config{ReviewAgentTimeout: repairCutStallBudget, ReviewAgentWorkingTimeout: repairCutWorkingCap},
-			wantBound: "still-working cap",
+			wantBound: "at its " + repairCutWorkingCap.String() + " still-working cap",
 		},
 	}
 	for _, tc := range cases {
