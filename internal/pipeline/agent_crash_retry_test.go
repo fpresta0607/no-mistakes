@@ -742,7 +742,7 @@ func TestExecutor_AgentCrashRetryUsesGeneratedDefaultConfig(t *testing.T) {
 			}
 			return nil, &agentInvocationError{
 				message: "agent timed out at the silent budget",
-				bound:   "silent budget; no still-working cap is set",
+				bound:   "absolute deadline; no still-working cap is set",
 				cause:   ErrAgentTimeout,
 			}
 		}

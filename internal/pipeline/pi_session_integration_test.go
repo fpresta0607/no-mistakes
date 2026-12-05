@@ -2,13 +2,17 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
+	"github.com/kunchenguid/no-mistakes/internal/config"
 )
 
 // writeFakePiExecutable materializes a fake `pi` binary for the pipeline
@@ -28,6 +32,67 @@ func writeFakePiExecutable(t *testing.T, dir, posixScript, windowsScript string)
 		t.Fatalf("write fake pi: %v", err)
 	}
 	return bin
+}
+
+func TestRunAgent_PiStreamingDeadlineAndIndependentExit(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		posix      string
+		windows    string
+		wantBudget bool
+	}{
+		{
+			name:  "deadline while streaming",
+			posix: "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo 0.99.1; exit 0; fi\ncat > /dev/null\nprintf '%s\\n' '{\"type\":\"tool_execution_start\",\"args\":{\"command\":\"private value\"}}' '{\"type\":\"tool_execution_end\",\"toolName\":\"no_mistakes_output\",\"toolCallId\":\"one\",\"isError\":false,\"result\":{\"terminate\":true,\"details\":{\"output\":{\"findings\":[]}}}}' '{\"type\":\"tool_execution_start\"}'\nwhile :; do printf '%s\\n' '{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"working\"}}'; done\n",
+			windows: strings.Join([]string{
+				"@echo off",
+				"if \"%1\"==\"--version\" (echo 0.99.1 & exit /b 0)",
+				"more > nul",
+				"echo {\"type\":\"tool_execution_start\",\"args\":{\"command\":\"private value\"}}",
+				"echo {\"type\":\"tool_execution_end\",\"toolName\":\"no_mistakes_output\",\"toolCallId\":\"one\",\"isError\":false,\"result\":{\"terminate\":true,\"details\":{\"output\":{\"findings\":[]}}}}",
+				"echo {\"type\":\"tool_execution_start\"}",
+				":again",
+				"echo {\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":\"working\"}}",
+				"goto again",
+			}, "\r\n"),
+			wantBudget: true,
+		},
+		{
+			name:    "independent process failure",
+			posix:   "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo 0.99.1; exit 0; fi\ncat > /dev/null\necho 'provider failed' >&2\nexit 7\n",
+			windows: "@echo off\r\nif \"%1\"==\"--version\" (echo 0.99.1 & exit /b 0)\r\nmore > nul\r\necho provider failed 1>&2\r\nexit /b 7\r\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := writeFakePiExecutable(t, dir, test.posix, test.windows)
+			pi, err := agent.New("pi", bin, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sctx := &StepContext{Ctx: context.Background(), Agent: pi, Config: &config.Config{AgentTimeout: 5 * time.Second}}
+
+			result, err := sctx.RunAgent(agent.RunOpts{
+				Prompt:     "review",
+				CWD:        dir,
+				JSONSchema: json.RawMessage(`{"type":"object","properties":{"findings":{"type":"array"}},"required":["findings"]}`),
+			})
+
+			if result != nil {
+				t.Fatalf("result = %+v, want no accepted result", result)
+			}
+			if test.wantBudget {
+				if !errors.Is(err, ErrAgentTimeout) || !strings.Contains(err.Error(), "absolute deadline; no still-working cap is set") || !strings.Contains(err.Error(), "last produced output") || !strings.Contains(err.Error(), "pi stream: tool starts=2, tool ends=1, output tool=observed, agent_end=absent") {
+					t.Fatalf("error = %v, want the absolute deadline and observed output", err)
+				}
+				if strings.Contains(err.Error(), "private value") {
+					t.Fatal("diagnostic exposed a tool argument")
+				}
+			} else if err == nil || errors.Is(err, ErrAgentTimeout) || !strings.Contains(err.Error(), "provider failed") {
+				t.Fatalf("error = %v, want the independent Pi failure", err)
+			}
+		})
+	}
 }
 
 // TestRunSessions_PiAdapterPersistsAndFallsBack drives the real piAgent

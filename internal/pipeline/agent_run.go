@@ -494,7 +494,7 @@ type agentBudget struct {
 func (b *agentBudget) bound(deadlineExceeded bool) string {
 	ran := roundActivity(time.Since(b.start))
 	if b.working <= 0 {
-		return fmt.Sprintf("after %s (silent budget; no still-working cap is set; ran %s)",
+		return fmt.Sprintf("after %s (absolute deadline; no still-working cap is set; ran %s)",
 			b.timeout, ran)
 	}
 	if deadlineExceeded {

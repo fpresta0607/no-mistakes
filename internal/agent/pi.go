@@ -111,6 +111,9 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 			stderrWG.Wait()
 			err = errors.Join(err, piStdinError(<-stdinErrCh))
 			retErr := fmt.Errorf("pi parse events (result received: %t): %w", pp.agentEnded, err)
+			if ctx.Err() != nil {
+				retErr = fmt.Errorf("%s; %w", pp.interruptedEvidence(), retErr)
+			}
 			emitAgentExited(opts, "pi", pid, retErr)
 			return pp.failedResult(), retErr
 		}
@@ -176,6 +179,9 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 		retErr := fmt.Errorf("pi exited: %w", errors.Join(waitErr, stdinErr))
 		if stderr != "" {
 			retErr = fmt.Errorf("pi exited: %w: %s", errors.Join(waitErr, stdinErr), stderr)
+		}
+		if ctx.Err() != nil {
+			retErr = fmt.Errorf("%s; %w", pp.interruptedEvidence(), retErr)
 		}
 		emitAgentExited(opts, "pi", pid, retErr)
 		if errors.Is(waitErr, ErrCompletionUnverified) && stdinErr == nil && pp.agentEnded {
@@ -346,6 +352,8 @@ type piParser struct {
 	// and its result is complete even if the process exit is not observed.
 	agentEnded  bool
 	outputTools map[string]string
+	toolStarts  int
+	toolEnds    int
 }
 
 func (p *piParser) parse(ctx context.Context, r io.Reader) error {
@@ -398,9 +406,24 @@ func (p *piParser) handleEvent(event map[string]any) {
 	case "agent_end":
 		p.agentEnded = true
 		p.rememberAgentEnd(event["messages"])
+	case "tool_execution_start":
+		p.toolStarts++
 	case "tool_execution_end":
+		p.toolEnds++
 		p.rememberOutputTool(event)
 	}
+}
+
+func (p *piParser) interruptedEvidence() string {
+	end := "absent"
+	if p.agentEnded {
+		end = "observed"
+	}
+	output := "absent"
+	if len(p.outputTools) > 0 {
+		output = "observed"
+	}
+	return fmt.Sprintf("pi stream: tool starts=%d, tool ends=%d, output tool=%s, agent_end=%s", p.toolStarts, p.toolEnds, output, end)
 }
 
 func (p *piParser) rememberAssistant(raw any) {
