@@ -511,9 +511,8 @@ func (b *agentBudget) bound(deadlineExceeded bool) string {
 		b.timeout, ran)
 }
 
-// AgentBudgetBound renders which bound cut an invocation for a step's own
-// timeout message: the silent budget or the still-working cap, plus the
-// elapsed time.
+// AgentBudgetBound gives the step the applied limit and elapsed time for
+// its timeout message.
 // Errors the shared seam did not diagnose fall back to naming timeout.
 func AgentBudgetBound(err error, timeout time.Duration) string {
 	var inv *agentInvocationError
@@ -630,11 +629,8 @@ func classifyAgentRun(ctx context.Context, budget *agentBudget, activity *agentA
 	return cause
 }
 
-// diagnoseAgentTimeout builds the one error a timed-out invocation returns. It
-// always carries the measured activity evidence and, crucially, whatever the
-// adapter reported - a killed native agent's stderr and exit status is the only
-// account of what the process was doing, and dropping it is what made this
-// failure mode undiagnosable in the first place.
+// diagnoseAgentTimeout keeps the adapter's stream evidence separate so that
+// truncating a long error report preserves the observed signals.
 func diagnoseAgentTimeout(prefix, bound string, activity *agentActivity, adapterErr, cause error) error {
 	parts := make([]string, 0, 3)
 	if prefix != "" {
@@ -703,8 +699,8 @@ func (e *agentInvocationError) Unwrap() []error {
 }
 
 // timeoutAgent is the executor backstop: every sctx.Agent.Run is bounded even
-// if a future step forgets RunAgent. Nested with RunAgent it is a no-op when
-// the incoming context already has a deadline.
+// if a future step forgets RunAgent. It honors an existing deadline and
+// leaves the diagnosis to RunAgent when that caller is collecting evidence.
 type timeoutAgent struct {
 	inner   agent.Agent
 	timeout time.Duration
@@ -717,11 +713,8 @@ func (a *timeoutAgent) Close() error { return a.inner.Close() }
 
 func (a *timeoutAgent) Run(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 	if _, bounded := ctx.Deadline(); bounded {
-		// An outer seam (RunAgent or a Review/Test invocation) already owns the
-		// budget and the diagnosis for this invocation; re-diagnosing here would
-		// nest the same measurement inside itself. The backstop this wrapper
-		// exists for still holds: a result produced after the deadline is
-		// refused, so work from an expired turn can never reach a commit.
+		// A direct caller can supply a deadline without an evidence collector.
+		// Keep its adapter evidence even if the deadline expires during exit reporting.
 		var direct *agentActivity
 		if opts.TimeoutEvidence == nil {
 			direct = observeAgentActivity(&opts)
