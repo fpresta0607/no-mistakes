@@ -3,6 +3,7 @@ package branchsync
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/authoredvalidation"
@@ -14,12 +15,12 @@ import (
 // TerminalValidationAnchors observes recovery evidence without recovering or
 // reconstructing historical source. Every observed anchor must remain exact.
 func TerminalValidationAnchors(ctx context.Context, database *db.DB, gateDir, callerDir, runID string) (map[string]string, error) {
-	return TerminalValidationAnchorsWithAttestation(ctx, database, gateDir, callerDir, runID, nil, false)
+	return TerminalValidationAnchorsWithAttestation(ctx, database, gateDir, callerDir, runID, nil, nil)
 }
 
 // TerminalValidationAnchorsWithAttestation observes one explicitly admitted
 // missing authored anchor without recreating it or certifying its past.
-func TerminalValidationAnchorsWithAttestation(ctx context.Context, database *db.DB, gateDir, callerDir, runID string, attestation *authoredvalidation.MissingAnchorAttestation, isRecordedAttestation bool) (map[string]string, error) {
+func TerminalValidationAnchorsWithAttestation(ctx context.Context, database *db.DB, gateDir, callerDir, runID string, attestation *authoredvalidation.MissingAnchorAttestation, acceptedRequest *authoredvalidation.Request) (map[string]string, error) {
 	history, err := database.ValidationHistory(runID)
 	if err != nil {
 		return nil, err
@@ -166,7 +167,7 @@ func TerminalValidationAnchorsWithAttestation(ctx context.Context, database *db.
 			head, exists, err := git.DirectRefTarget(ctx, repository.directory, ref)
 			key := repository.name + "/" + ref
 			if expected, isLost := lost[key]; isLost {
-				isNewLoss := !isRecordedAttestation && attestation != nil && key == "gate/"+attestation.Ref
+				isNewLoss := acceptedRequest == nil && attestation != nil && key == "gate/"+attestation.Ref
 				if err != nil || bound[key] != expected || isNewLoss && exists {
 					return nil, fmt.Errorf("attested missing anchor %s changed or is unreadable: %v", ref, err)
 				}
@@ -182,6 +183,17 @@ func TerminalValidationAnchorsWithAttestation(ctx context.Context, database *db.
 				return nil, fmt.Errorf("terminal recovery anchor contradicts the selected history: %s", ref)
 			}
 			anchors[key] = head
+		}
+	}
+	if acceptedRequest != nil && acceptedRequest.TerminalGeneration != "" {
+		matchingAnchors := maps.Clone(anchors)
+		for key := range lost {
+			if _, isBound := acceptedRequest.SourceAnchors[key]; !isBound {
+				delete(matchingAnchors, key)
+			}
+		}
+		if !maps.Equal(matchingAnchors, acceptedRequest.SourceAnchors) {
+			return nil, fmt.Errorf("terminal recovery anchors changed; inspect and bind every known anchor")
 		}
 	}
 	return anchors, nil

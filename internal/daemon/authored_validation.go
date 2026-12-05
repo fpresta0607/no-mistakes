@@ -131,8 +131,12 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 			return "", err
 		}
 		isNewAdmission := event == nil
-		if !isNewAdmission && !reflect.DeepEqual(event.Request, request) {
-			return "", fmt.Errorf("predecessor already has a different authored candidate, controller policy assertion or launch binding")
+		var acceptedRequest *authoredvalidation.Request
+		if !isNewAdmission {
+			if !reflect.DeepEqual(event.Request, request) {
+				return "", fmt.Errorf("predecessor already has a different authored candidate, controller policy assertion or launch binding")
+			}
+			acceptedRequest = &event.Request
 		}
 		enterStage("proving the caller's checkout")
 		if err := proveAuthoredCheckout(ctx, params.CallerDir, &request, repo); err != nil {
@@ -140,16 +144,11 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		}
 		enterStage("reading the recovery anchors")
 		gateDir := m.paths.RepoDir(repo.ID)
-		anchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID, request.MissingAnchorAttestation, !isNewAdmission)
+		anchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID, request.MissingAnchorAttestation, acceptedRequest)
 		if err != nil {
 			return "", err
 		}
-		boundAnchors := anchors
-		if loss := request.MissingAnchorAttestation; !isNewAdmission && loss != nil {
-			boundAnchors = maps.Clone(anchors)
-			delete(boundAnchors, "gate/"+loss.Ref)
-		}
-		if request.TerminalGeneration != "" && !maps.Equal(boundAnchors, request.SourceAnchors) {
+		if isNewAdmission && request.TerminalGeneration != "" && !maps.Equal(anchors, request.SourceAnchors) {
 			return "", fmt.Errorf("terminal recovery anchors changed; inspect and bind every known anchor")
 		}
 		enterStage("checking for competing runs")
@@ -376,7 +375,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 			admissionID = event.ID
 		}
 		enterStage("preserving the candidate anchor")
-		if err := custody.PreserveRecoveryAnchor(ctx, gateDir, "refs/no-mistakes/authored-candidate/"+admissionID, request.CandidateSHA); err != nil {
+		if err := preserveAuthoredCandidateAnchor(ctx, gateDir, admissionID, request.CandidateSHA); err != nil {
 			return "", err
 		}
 		enterStage("confirming the caller's checkout")
@@ -399,7 +398,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 			return "", err
 		}
 		enterStage("confirming the recovery anchors")
-		confirmedAnchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID, request.MissingAnchorAttestation, !isNewAdmission)
+		confirmedAnchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID, request.MissingAnchorAttestation, acceptedRequest)
 		if err != nil || !maps.Equal(anchors, confirmedAnchors) {
 			return "", fmt.Errorf("terminal recovery anchors changed before acceptance: %v", err)
 		}
@@ -498,6 +497,47 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		slog.Info("authored admission", "predecessor_id", request.PredecessorID, "run_id", result.Receipt.RunID, "started", result.Started, "elapsed", time.Since(admissionStart).Round(time.Millisecond), "stages", stageTimes())
 	}
 	return result, err
+}
+
+func preserveAuthoredCandidateAnchor(ctx context.Context, gateDir, admissionID, candidateSHA string) error {
+	ref := "refs/no-mistakes/authored-candidate/" + admissionID
+	commit, err := git.ResolveRef(ctx, gateDir, candidateSHA)
+	if err != nil {
+		return fmt.Errorf("verify candidate commit for anchor %s: %w", ref, err)
+	}
+	if commit != candidateSHA {
+		return fmt.Errorf("candidate for anchor %s is not the exact commit %s", ref, candidateSHA)
+	}
+	if err := custody.PreserveRecoveryAnchor(ctx, gateDir, ref, candidateSHA); err != nil {
+		return err
+	}
+	head, exists, err := git.DirectRefTarget(ctx, gateDir, ref)
+	if err != nil {
+		return fmt.Errorf("read candidate anchor %s: %w", ref, err)
+	}
+	if !exists || head != candidateSHA {
+		return fmt.Errorf("candidate anchor %s does not directly name commit %s", ref, candidateSHA)
+	}
+	return nil
+}
+
+func (m *RunManager) cancelPendingAuthoredChild(run *db.Run) error {
+	event, err := m.db.GetValidationPredecessor(run.ID)
+	if err != nil {
+		return err
+	}
+	if event == nil {
+		return fmt.Errorf("no active run %s", run.ID)
+	}
+	if err := m.db.ValidatePendingAdmission(event); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), authoredStageTimeout)
+	defer cancel()
+	if err := preserveAuthoredCandidateAnchor(ctx, m.paths.RepoDir(run.RepoID), event.ID, event.Request.CandidateSHA); err != nil {
+		return fmt.Errorf("cannot cancel pending authored child without its candidate anchor: %w", err)
+	}
+	return m.db.CancelPendingValidationAdmission(run.ID)
 }
 
 // failUnstartedAuthoredChild records setupErr on an accepted child that was

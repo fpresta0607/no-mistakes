@@ -3121,26 +3121,37 @@ func (m *RunManager) HandleCancel(runID string) error {
 
 	_, err = m.withBranchLock(run.RepoID, run.Branch, func() (string, error) {
 		m.mu.Lock()
-		defer m.mu.Unlock()
+		if qe, ok := m.extractQueuedLocked(runID); ok {
+			m.mu.Unlock()
+			m.cancelQueuedRun(qe, types.RunCancelReasonAbortedByUser)
+			return "", nil
+		}
 		if cancel, ok := m.cancels[runID]; ok {
+			m.mu.Unlock()
 			cancel(fmt.Errorf(types.RunCancelReasonAbortedByUser))
 			return "", nil
 		}
 		run, err := m.db.GetRun(runID)
 		if err != nil {
+			m.mu.Unlock()
 			return "", err
 		}
 		if run == nil || run.Status.Terminal() {
+			m.mu.Unlock()
 			return "", fmt.Errorf("no active run %s", runID)
 		}
 		if m.executors[runID] != nil || m.dones[runID] != nil {
+			m.mu.Unlock()
 			return "", fmt.Errorf("run %s still has an active executor", runID)
 		}
 		if run.Status == types.RunPending {
-			if err := m.db.CancelPendingValidationAdmission(runID); err != nil {
-				return "", err
-			}
-		} else if err := m.db.CancelReleasedCIHandback(runID); err != nil {
+			m.mu.Unlock()
+			err = m.cancelPendingAuthoredChild(run)
+		} else {
+			err = m.db.CancelReleasedCIHandback(runID)
+			m.mu.Unlock()
+		}
+		if err != nil {
 			return "", err
 		}
 		status, reason := string(types.RunCancelled), types.RunCancelReasonAbortedByUser

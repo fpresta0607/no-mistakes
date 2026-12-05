@@ -77,7 +77,7 @@ func newAxiTerminalPreflightCmd() *cobra.Command {
 			if missingAnchor != "" {
 				loss = &authoredvalidation.MissingAnchorAttestation{Ref: missingAnchor, CandidateSHA: parent.HeadSHA, PriorVerification: "unknown", Reason: "read-only inspection"}
 			}
-			anchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, database, root.RepoDir(repository.ID), directory, parent.ID, loss, false)
+			anchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, database, root.RepoDir(repository.ID), directory, parent.ID, loss, nil)
 			if err != nil {
 				return emitError(command, 1, err.Error())
 			}
