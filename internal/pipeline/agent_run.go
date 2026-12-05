@@ -181,7 +181,8 @@ type agentActivity struct {
 	launched    bool
 	// exited is set once the launched subprocess reported its exit, so its
 	// PID is never probed for children after the kernel may have reused it.
-	exited bool
+	exited          bool
+	adapterEvidence string
 	// providerWait is set while the adapter declared it holds its next attempt
 	// until the model provider answers (agent.LifecyclePhaseProviderWait). It
 	// is not output: the next attempt or launch clears it.
@@ -297,6 +298,7 @@ func (a *agentActivity) beginAttempt() {
 	a.begun = time.Now()
 	a.last = time.Time{}
 	a.observed = 0
+	a.adapterEvidence = ""
 	a.launchedPID = 0
 	a.launchedAt = time.Time{}
 	a.launched = false
@@ -312,6 +314,7 @@ func (a *agentActivity) observeLaunch(pid int) {
 	}
 	a.mu.Lock()
 	a.launched = true
+	a.adapterEvidence = ""
 	a.launchedPID = pid
 	a.launchedAt = time.Now()
 	a.exited = false
@@ -425,6 +428,7 @@ func roundActivity(d time.Duration) time.Duration {
 // The wrappers are pure observers: they always forward.
 func observeAgentActivity(opts *agent.RunOpts) *agentActivity {
 	activity := newAgentActivity()
+	opts.TimeoutEvidence = &activity.adapterEvidence
 	onChunk := opts.OnChunk
 	opts.OnChunk = func(text string) {
 		activity.observe()
@@ -442,6 +446,8 @@ func observeAgentActivity(opts *agent.RunOpts) *agentActivity {
 			activity.observe()
 		case agent.LifecyclePhaseRetry, agent.LifecyclePhaseFallback:
 			activity.beginAttempt()
+		case agent.LifecyclePhaseQuotaSwitch:
+			activity.adapterEvidence = ""
 		case agent.LifecyclePhaseProviderWait:
 			activity.observeProviderWait()
 		case agent.LifecyclePhaseExit:
@@ -494,7 +500,7 @@ type agentBudget struct {
 func (b *agentBudget) bound(deadlineExceeded bool) string {
 	ran := roundActivity(time.Since(b.start))
 	if b.working <= 0 {
-		return fmt.Sprintf("after %s (silent budget; no still-working cap is set; ran %s)",
+		return fmt.Sprintf("after %s (absolute deadline; no still-working cap is set; ran %s)",
 			b.timeout, ran)
 	}
 	if deadlineExceeded {
@@ -505,9 +511,8 @@ func (b *agentBudget) bound(deadlineExceeded bool) string {
 		b.timeout, ran)
 }
 
-// AgentBudgetBound renders which bound cut an invocation for a step's own
-// timeout message: the silent budget or the still-working cap, plus the
-// elapsed time.
+// AgentBudgetBound gives the step the applied limit and elapsed time for
+// its timeout message.
 // Errors the shared seam did not diagnose fall back to naming timeout.
 func AgentBudgetBound(err error, timeout time.Duration) string {
 	var inv *agentInvocationError
@@ -624,17 +629,17 @@ func classifyAgentRun(ctx context.Context, budget *agentBudget, activity *agentA
 	return cause
 }
 
-// diagnoseAgentTimeout builds the one error a timed-out invocation returns. It
-// always carries the measured activity evidence and, crucially, whatever the
-// adapter reported - a killed native agent's stderr and exit status is the only
-// account of what the process was doing, and dropping it is what made this
-// failure mode undiagnosable in the first place.
+// diagnoseAgentTimeout keeps the adapter's stream evidence separate so that
+// truncating a long error report preserves the observed signals.
 func diagnoseAgentTimeout(prefix, bound string, activity *agentActivity, adapterErr, cause error) error {
 	parts := make([]string, 0, 3)
 	if prefix != "" {
 		parts = append(parts, prefix)
 	}
 	parts = append(parts, activity.evidence())
+	if activity != nil && activity.adapterEvidence != "" {
+		parts = append(parts, activity.adapterEvidence)
+	}
 	if clause := agentReportClause(adapterErr); clause != "" {
 		parts = append(parts, clause)
 	}
@@ -694,8 +699,8 @@ func (e *agentInvocationError) Unwrap() []error {
 }
 
 // timeoutAgent is the executor backstop: every sctx.Agent.Run is bounded even
-// if a future step forgets RunAgent. Nested with RunAgent it is a no-op when
-// the incoming context already has a deadline.
+// if a future step forgets RunAgent. It honors an existing deadline and
+// leaves the diagnosis to RunAgent when that caller is collecting evidence.
 type timeoutAgent struct {
 	inner   agent.Agent
 	timeout time.Duration
@@ -708,22 +713,24 @@ func (a *timeoutAgent) Close() error { return a.inner.Close() }
 
 func (a *timeoutAgent) Run(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
 	if _, bounded := ctx.Deadline(); bounded {
-		// An outer seam (RunAgent or a Review/Test invocation) already owns the
-		// budget and the diagnosis for this invocation; re-diagnosing here would
-		// nest the same measurement inside itself. The backstop this wrapper
-		// exists for still holds: a result produced after the deadline is
-		// refused, so work from an expired turn can never reach a commit.
+		// A direct caller can supply a deadline without an evidence collector.
+		// Keep its adapter evidence even if the deadline expires during exit reporting.
+		var direct *agentActivity
+		if opts.TimeoutEvidence == nil {
+			direct = observeAgentActivity(&opts)
+		}
 		result, err := a.inner.Run(ctx, opts)
 		cause := context.Cause(ctx)
-		switch {
-		case cause == nil:
+		if cause == nil {
 			return result, err
-		case err != nil:
-			// The adapter's own account beats restating the cause.
-			return nil, err
-		default:
-			return nil, cause
 		}
+		if direct != nil && direct.adapterEvidence != "" && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, diagnoseAgentTimeout(cause.Error(), "", direct, err, cause)
+		}
+		if err == nil {
+			err = cause
+		}
+		return nil, err
 	}
 	activity := observeAgentActivity(&opts)
 	return invokeAgent(ctx, a.timeout, a.working, ErrAgentTimeout, activity, func(runCtx context.Context) (*agent.Result, error) {

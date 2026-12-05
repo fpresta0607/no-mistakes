@@ -507,6 +507,39 @@ func runFakePiResult(t *testing.T, dir, holder string) (*Result, error) {
 	return (&piAgent{bin: bin}).Run(context.Background(), RunOpts{Prompt: "p", CWD: dir, RequireCompletedChildren: true})
 }
 
+func TestPiAgent_DeadlineDuringPipeCleanupReportsAgentEnd(t *testing.T) {
+	dir := t.TempDir()
+	const end = `{"type":"agent_end","messages":[{"role":"assistant","content":"finished"}]}`
+	script := "#!/bin/sh\ncat >/dev/null\n" + escapedStdoutHolder(t, dir) + "echo '" + end + "'\n"
+	bin := writeFakePi(t, dir, script, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	result, err := (&piAgent{bin: bin}).Run(ctx, RunOpts{CWD: dir, Prompt: "review"})
+
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "output tool=absent, agent_end=observed") {
+		t.Fatalf("Run error = %v, want the deadline with the terminal event Pi emitted before exiting", err)
+	}
+	if result != nil {
+		t.Fatalf("late result = %+v, want no accepted output", result)
+	}
+}
+
+func TestPiAgent_ProviderExitSurvivesForcedStdoutClose(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncat >/dev/null\n" + escapedStdoutHolder(t, dir) + "echo 'HTTP 503' >&2\nexit 7\n"
+	bin := writeFakePi(t, dir, script, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	_, err := (&piAgent{bin: bin}).Run(ctx, RunOpts{CWD: dir, Prompt: "review"})
+
+	var exitErr *exec.ExitError
+	if !errors.Is(err, context.DeadlineExceeded) || !IsTerminalProviderError(err) || !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 || !strings.Contains(err.Error(), "HTTP 503") {
+		t.Fatalf("error = %v, want the independent provider exit and insufficient time for a retry", err)
+	}
+}
+
 // Without a captured result, the real read failure is reported - not the
 // WaitDelay expiry that hid it - and the error says so.
 func TestNativeAgents_UnfinishedRunKeepsParseErrorOverWaitDelay(t *testing.T) {

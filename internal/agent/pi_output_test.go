@@ -465,7 +465,7 @@ func TestPiParser_OnlyAcceptsTheFinalSuccessfulTerminatingOutput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &piParser{}
-			if err := p.parse(context.Background(), strings.NewReader(strings.Join(tc.events, "\n"))); err != nil {
+			if err := p.parse(strings.NewReader(strings.Join(tc.events, "\n"))); err != nil {
 				t.Fatal(err)
 			}
 			if got := p.finalOutputToolText(); got != tc.want {

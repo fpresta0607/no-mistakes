@@ -2,32 +2,136 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 )
 
-// writeFakePiExecutable materializes a fake `pi` binary for the pipeline
-// package's adapter-integration test. It mirrors the POSIX/Windows dual
-// fixture shape used by internal/agent's Pi tests.
-func writeFakePiExecutable(t *testing.T, dir, posixScript, windowsScript string) string {
+func writeFakeAgentExecutable(t *testing.T, dir, name, posixScript, windowsScript string) string {
 	t.Helper()
 
-	name := "pi"
 	script := posixScript
 	if runtime.GOOS == "windows" {
-		name = "pi.cmd"
+		name += ".cmd"
 		script = windowsScript
 	}
 	bin := filepath.Join(dir, name)
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake pi: %v", err)
+		t.Fatalf("write fake %s: %v", name, err)
 	}
 	return bin
+}
+
+func TestPiDeadlineDuringRecordingKeepsStreamEvidence(t *testing.T) {
+	dir := t.TempDir()
+	const events = `{"type":"tool_execution_start"}
+{"type":"tool_execution_update","partialResult":{"content":"private progress"}}
+{"type":"tool_execution_end","toolName":"no_mistakes_output","toolCallId":"one","isError":false,"result":{"terminate":true,"details":{"output":{"findings":[]}}}}
+{"type":"agent_end","messages":[{"role":"assistant","content":"finished"}]}
+`
+	if err := os.WriteFile(filepath.Join(dir, "events"), []byte(events), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := writeFakeAgentExecutable(t, dir, "pi", "#!/bin/sh\ncat >/dev/null\ncat events\n", "@echo off\r\nmore >nul\r\ntype events\r\n")
+	pi, err := agent.New("pi", bin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backstop := &timeoutAgent{inner: pi, timeout: time.Minute}
+	for _, tc := range []struct {
+		name          string
+		isDirect      bool
+		waitOnAttempt bool
+	}{
+		{name: "exit recording"},
+		{name: "attempt recording", waitOnAttempt: true},
+		{name: "direct call under a caller deadline", isDirect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			opts := agent.RunOpts{CWD: dir, Prompt: "review"}
+			if !tc.waitOnAttempt {
+				opts.OnLifecycle = func(event agent.LifecycleEvent) {
+					if event.Phase == agent.LifecyclePhaseExit {
+						if !strings.Contains(event.Message, "status=success") || ctx.Err() != nil {
+							t.Errorf("Pi must have finished before exit recording, got %q (%v)", event.Message, ctx.Err())
+						}
+						<-ctx.Done()
+					}
+				}
+			} else {
+				opts.OnAttempt = func(attempt agent.Attempt) {
+					if attempt.Err != nil || ctx.Err() != nil {
+						t.Errorf("Pi must have finished before attempt recording, got %v (%v)", attempt.Err, ctx.Err())
+					}
+					<-ctx.Done()
+				}
+			}
+
+			sctx := &StepContext{Ctx: ctx, Agent: backstop}
+			run := sctx.RunAgentContext
+			if tc.isDirect {
+				run = backstop.Run
+			}
+			result, err := run(ctx, opts)
+
+			const summary = "pi stream: tool starts=1, tool updates=1, tool ends=1, output tool=observed, agent_end=observed"
+			if result != nil || !errors.Is(err, context.DeadlineExceeded) || strings.Count(err.Error(), summary) != 1 || strings.Contains(err.Error(), "private progress") {
+				t.Fatalf("result = %+v, error = %v, want rejected late output with its bounded stream evidence", result, err)
+			}
+		})
+	}
+}
+
+func TestPiFallbackDeadlineKeepsEvidenceBeforeLongSchemaError(t *testing.T) {
+	dir := t.TempDir()
+	diagnostic := "Invalid json schema: " + strings.Repeat("unsupported array ", 40) + "diagnostic tail"
+	codexBin := writeFakeAgentExecutable(t, dir, "codex", "#!/bin/sh\ncat >/dev/null\necho '"+diagnostic+"' >&2\nexit 1\n",
+		"@echo off\r\nmore >nul\r\necho "+diagnostic+" 1>&2\r\nexit /b 1\r\n")
+	codex, err := agent.New("codex", codexBin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const events = `{"type":"tool_execution_start"}
+{"type":"tool_execution_update","partialResult":{"content":"private progress"}}
+{"type":"tool_execution_end"}
+{"type":"agent_end","messages":[{"role":"assistant","content":"finished"}]}
+`
+	if err := os.WriteFile(filepath.Join(dir, "events"), []byte(events), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	piBin := writeFakeAgentExecutable(t, dir, "pi", "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 0.1.0; exit; fi\ncat >/dev/null\ncat events\nsleep 30\n",
+		"@echo off\r\nif \"%1\"==\"--version\" (echo 0.1.0 & exit /b 0)\r\nmore >nul\r\ntype events\r\nping -n 31 127.0.0.1 >nul\r\n")
+	pi, err := agent.New("pi", piBin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backstop := &timeoutAgent{inner: agent.NewFallback([]agent.Agent{codex, pi}), timeout: time.Minute}
+	sctx := &StepContext{Agent: backstop}
+	for name, run := range map[string]func(context.Context, agent.RunOpts) (*agent.Result, error){
+		"step": sctx.RunAgentContext, "direct": backstop.Run,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			deadline := errors.New("review deadline")
+			ctx, cancel := context.WithTimeoutCause(context.Background(), 3*time.Second, deadline)
+			defer cancel()
+			result, err := run(ctx, agent.RunOpts{CWD: dir, Prompt: "review", JSONSchema: []byte(`{"type":"object","properties":{"findings":{"type":"array","items":{"type":"string"}}}}`)})
+			const evidence = "pi stream: tool starts=1, tool updates=1, tool ends=1, output tool=absent, agent_end=observed"
+			if result != nil || !errors.Is(err, deadline) || !agent.IsTerminalProviderError(err) || strings.Count(err.Error(), evidence) != 1 ||
+				!strings.Contains(err.Error(), "codex structured-output incompatibility") || strings.Contains(err.Error(), "diagnostic tail") || strings.Contains(err.Error(), "private progress") {
+				t.Fatalf("result = %+v, error = %v, want the deadline with Pi's evidence and the bounded Codex rejection", result, err)
+			}
+		})
+	}
 }
 
 // TestRunSessions_PiAdapterPersistsAndFallsBack drives the real piAgent
@@ -43,7 +147,7 @@ func TestRunSessions_PiAdapterPersistsAndFallsBack(t *testing.T) {
 		id3 = "019ff2f3-5f31-744b-90b8-679074ff7683"
 	)
 	dir := t.TempDir()
-	bin := writeFakePiExecutable(t, dir, `#!/bin/sh
+	bin := writeFakeAgentExecutable(t, dir, "pi", `#!/bin/sh
 set -eu
 cat > /dev/null
 req=""

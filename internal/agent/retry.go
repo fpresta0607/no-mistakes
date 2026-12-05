@@ -111,6 +111,9 @@ func runWithRetry(
 			if err := budgetForRetry(); err != nil {
 				return lastResult, &exhaustedTransientRetries{err: err}
 			}
+			if name == "pi" && ctx.Err() != nil {
+				return lastResult, lastErr
+			}
 			emitAgentRetry(opts, name, lastLabel, attempt+1, maxRetries+1)
 			if err := transientBackoff(ctx, attempt); err != nil {
 				return lastResult, err

@@ -500,6 +500,41 @@ func TestRunWithRetry_CallsRetryRecoveryBeforeRetry(t *testing.T) {
 	}
 }
 
+func TestRunWithRetry_CanceledRecordingPreservesProviderHooks(t *testing.T) {
+	for _, name := range []string{"claude", "opencode", "rovodev"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var recoverRetry func(string)
+			var resolveProbe func() providerProbe
+			hookCalls := 0
+			if name == "claude" {
+				resolveProbe = func() providerProbe {
+					return func(ctx context.Context) error {
+						hookCalls++
+						return ctx.Err()
+					}
+				}
+			} else {
+				recoverRetry = func(label string) {
+					if label == "connection refused" {
+						hookCalls++
+					}
+				}
+			}
+			attempts := 0
+			opts := RunOpts{OnAttempt: func(Attempt) { cancel() }}
+			_, err := runWithRetry(ctx, name, opts, 1, classifyTransient, recoverRetry, resolveProbe, func() (*Result, error) {
+				attempts++
+				return nil, errors.New("connection refused")
+			})
+			if attempts != 1 || hookCalls != 1 || !errors.Is(err, context.Canceled) {
+				t.Fatalf("attempts = %d, hook calls = %d, error = %v, want one failure and cancellation after its provider hook", attempts, hookCalls, err)
+			}
+		})
+	}
+}
+
 func TestRunWithRetry_PermanentErrorFailsImmediately(t *testing.T) {
 	defer withFastBackoff(t)()
 
@@ -536,6 +571,23 @@ func TestRunWithRetry_ExhaustsRetries(t *testing.T) {
 	}
 	if calls != 4 { // 1 initial + 3 retries
 		t.Errorf("expected 4 calls (1 + 3 retries), got %d", calls)
+	}
+}
+
+func TestRunWithRetry_CompletedFailureKeepsBudgetExhaustionDuringRecording(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	providerErr := errors.New("HTTP 503")
+	attempts := 0
+	opts := RunOpts{OnAttempt: func(Attempt) { <-ctx.Done() }}
+
+	_, err := runWithRetry(ctx, "pi", opts, 1, classifyTransient, nil, nil, func() (*Result, error) {
+		attempts++
+		return nil, providerErr
+	})
+
+	if attempts != 1 || !errors.Is(err, providerErr) || !IsTerminalProviderError(err) {
+		t.Fatalf("after %d attempts, error = %v, want completed provider failure with no budget for a retry", attempts, err)
 	}
 }
 
