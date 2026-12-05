@@ -1091,6 +1091,35 @@ func TestAuthoredPendingCancellationAndReplayUseTheGateObjectStore(t *testing.T)
 	}
 }
 
+func TestAuthoredPendingReplayRunsValidationWithAnEmptyObjectOverride(t *testing.T) {
+	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t, false)
+	candidate := event.Request.CandidateSHA
+	if _, err := git.Run(t.Context(), gate, "cat-file", "-t", candidate); err == nil {
+		t.Fatal("fixture candidate was already in the gate")
+	}
+	t.Run("override lacks the candidate", func(t *testing.T) {
+		t.Setenv("GIT_OBJECT_DIRECTORY", t.TempDir())
+		params := ipc.ValidateAuthoredParams{Request: event.Request, CallerDir: event.Request.CallerDir}
+		result, err := manager.validateAuthored(t.Context(), params, os.Getpid())
+		if err != nil || result == nil || !result.Started || result.Receipt.RunID != event.ChildID {
+			t.Fatalf("exact replay = %+v, %v", result, err)
+		}
+		child := waitForRunTerminalState(t, database, event.ChildID)
+		manager.wg.Wait()
+		if child.Status != types.RunCompleted || child.TerminalHeadVerifiedAt == nil {
+			t.Fatalf("replay status = %s, terminal head verified = %v", child.Status, child.TerminalHeadVerifiedAt != nil)
+		}
+		recorded, err := database.GetStepsByRun(child.ID)
+		if err != nil || len(recorded) != 1 || recorded[0].StepName != types.StepReview || recorded[0].Status != types.StepStatusCompleted {
+			t.Fatalf("replay did not complete Review: %+v, %v", recorded, err)
+		}
+	})
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	if head, err := git.ResolveRef(t.Context(), gate, ref); err != nil || head != candidate {
+		t.Fatalf("gate anchor after removing the override = %q, %v", head, err)
+	}
+}
+
 func blockPendingCancellationAnchor(t *testing.T, event *db.ValidationAdmission, gate string) (entered, blocked string) {
 	t.Helper()
 	markers := t.TempDir()

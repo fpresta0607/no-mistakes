@@ -357,7 +357,8 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		} else if evidenceRoot, err = m.newRunEvidenceRoot(global); err != nil {
 			return "", err
 		}
-		ag, _, err := newResolvedPipelineAgent(ctx, cfg, roles, evidenceRoot, runEnvironment(forge, &snapshot.Run), quotaRecord)
+		environment := git.RepositoryObjectsOverlay(runEnvironment(forge, &snapshot.Run))
+		ag, _, err := newResolvedPipelineAgent(ctx, cfg, roles, evidenceRoot, environment, quotaRecord)
 		if err != nil {
 			return "", err
 		}
@@ -709,7 +710,7 @@ func proveAuthoredPublication(ctx context.Context, run *db.Run, inheritedHead st
 		return err
 	}
 	command := exec.CommandContext(ctx, "gh", "api", "--hostname", scm.ResolveHost(ctx, repo.UpstreamURL), "repos/"+github.RepoSlug(repo.UpstreamURL)+"/pulls/"+number)
-	command.Dir, command.Env = caller, forgeEnvironment(forge).Apply(nil)
+	command.Dir, command.Env = caller, git.RepositoryObjectsEnv(ctx, forgeEnvironment(forge).Apply(nil))
 	winproc.Harden(command)
 	output, err := authoredPRCommandOutput(command)
 	if err != nil {

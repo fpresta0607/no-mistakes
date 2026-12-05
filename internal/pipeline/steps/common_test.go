@@ -1160,6 +1160,24 @@ func TestStepEnvironment_RunWithoutAgentEnvAndForgeKeepsTheAmbientEnvironment(t 
 	}
 }
 
+func TestStepGitUsesRepositoryObjectsAfterApplyingTheForgeEnvironment(t *testing.T) {
+	ensureGitRepoTemplate(t)
+	dir := t.TempDir()
+	if err := copyDirContents(gitRepoTemplate.dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	sctx := &pipeline.StepContext{
+		Ctx:     git.WithRepositoryObjects(t.Context()),
+		WorkDir: dir,
+		ForgeContext: &forgecontext.Context{Environment: runenv.Overlay{
+			Set: map[string]string{"GIT_OBJECT_DIRECTORY": t.TempDir()},
+		}},
+	}
+	if objectType, err := stepGitRun(sctx, "cat-file", "-t", "HEAD"); err != nil || objectType != "commit" {
+		t.Fatalf("step could not read its HEAD commit: type=%q, err=%v", objectType, err)
+	}
+}
+
 func TestStepCmdPreservesAmbientMultiAccountSelectionWithoutProfiles(t *testing.T) {
 	t.Parallel()
 	profileDir := t.TempDir()

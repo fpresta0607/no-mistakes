@@ -242,6 +242,13 @@ func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*rec
 			return nil, fmt.Errorf("run is not a parked running run or checkpointed CI follow-up")
 		}
 	}
+	authoredAdmission, err := m.db.GetValidationPredecessor(run.ID)
+	if err != nil {
+		return nil, err
+	}
+	if authoredAdmission != nil {
+		ctx = git.WithRepositoryObjects(ctx)
+	}
 	if held, err := m.ciRepairHeld(ctx, run); held || err != nil {
 		return nil, fmt.Errorf("retained CI source must be preserved pending explicit revalidation")
 	}
@@ -335,7 +342,11 @@ func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*rec
 	if err != nil {
 		return nil, err
 	}
-	ag, err := m.newRunPipelineAgent(ctx, run, cfg, pipelineEvidenceRoot(m.paths, cfg, run), exec.LookPath, runEnvironment(forgeCtx, run), quotaRecord)
+	environment := runEnvironment(forgeCtx, run)
+	if authoredAdmission != nil {
+		environment = git.RepositoryObjectsOverlay(environment)
+	}
+	ag, err := m.newRunPipelineAgent(ctx, run, cfg, pipelineEvidenceRoot(m.paths, cfg, run), exec.LookPath, environment, quotaRecord)
 	if err != nil {
 		return nil, err
 	}
@@ -661,7 +672,11 @@ func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 		_ = plan.agent.Close()
 		return
 	}
-	runCtx, cancel := context.WithCancelCause(context.Background())
+	startCtx := context.Background()
+	if plan.admission != nil {
+		startCtx = git.WithRepositoryObjects(startCtx)
+	}
+	runCtx, cancel := context.WithCancelCause(startCtx)
 	executor := pipeline.NewExecutor(m.db, m.paths, plan.cfg, plan.agent, plan.steps, m.broadcast)
 	executor.SetTempDir(prepareRunTempDir(m.paths, plan.run.ID))
 	executor.SetCIObservationTransition(m.transitionCIObservation)

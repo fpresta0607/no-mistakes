@@ -683,10 +683,10 @@ func (e *Executor) roundsForFixValidation() ([]*db.StepRound, *RespondRefusal) {
 func (e *Executor) Execute(ctx context.Context, run *db.Run, repo *db.Repo, workDir string) error {
 	e.workDir = workDir
 	e.runID = run.ID
-	ctx = e.runContext(ctx)
 	if err := e.initializeValidationAuthority(run); err != nil {
-		return e.failRun(run, repo, err, ctx)
+		return e.failRun(run, repo, err, e.runContext(ctx))
 	}
+	ctx = e.runContext(ctx)
 	// Mark run as running. Route write failures through failRun so the
 	// in-memory lifecycle and subscriber stream still become terminal instead
 	// of leaving a silent pending run.
@@ -978,10 +978,10 @@ func ValidateRecoveredRun(database *db.DB, run *db.Run, steps []Step) error {
 func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workDir string) error {
 	e.workDir = workDir
 	e.runID = run.ID
-	ctx = e.runContext(ctx)
 	if err := e.initializeValidationAuthority(run); err != nil {
 		return err
 	}
+	ctx = e.runContext(ctx)
 	if repo == nil {
 		return fmt.Errorf("recovered run has no repository")
 	}
@@ -1391,6 +1391,9 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
 }
 
 func (e *Executor) runContext(ctx context.Context) context.Context {
+	if e.validationOnly {
+		ctx = git.WithRepositoryObjects(ctx)
+	}
 	if e.forge == nil {
 		return ctx
 	}
@@ -3445,6 +3448,9 @@ func (e *Executor) reconcileTerminalRunHead(run *db.Run) (string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), terminalHeadObservationTimeout)
 	defer cancel()
+	if e.validationOnly {
+		ctx = git.WithRepositoryObjects(ctx)
+	}
 	observed, err := git.HeadSHA(ctx, e.workDir)
 	if err != nil {
 		slog.Warn("failed to resolve worktree head before terminalization", "run", run.ID, "error", err)

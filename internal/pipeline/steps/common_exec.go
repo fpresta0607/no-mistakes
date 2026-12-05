@@ -194,7 +194,7 @@ func stepEnvironment(sctx *pipeline.StepContext) []string {
 	if sctx.Run != nil && len(sctx.Run.AgentEnv) > 0 {
 		env = runenv.Overlay{Set: sctx.Run.AgentEnv}.Apply(env)
 	}
-	return env
+	return git.RepositoryObjectsEnv(sctx.Ctx, env)
 }
 
 // stepGitRun runs git with the StepContext's environment plus the standard

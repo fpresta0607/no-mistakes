@@ -12,11 +12,15 @@ import (
 )
 
 type environmentContextKey struct{}
+type repositoryObjectsContextKey struct{}
 
 var objectDirectoryOverrides = []string{"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
 
 func WithRepositoryObjects(ctx context.Context) context.Context {
-	overlay, _ := ctx.Value(environmentContextKey{}).(runenv.Overlay)
+	return context.WithValue(ctx, repositoryObjectsContextKey{}, true)
+}
+
+func RepositoryObjectsOverlay(overlay runenv.Overlay) runenv.Overlay {
 	overlay = overlay.Clone()
 	overlay.Unset = append(overlay.Unset, objectDirectoryOverrides...)
 	for key := range overlay.Set {
@@ -28,7 +32,14 @@ func WithRepositoryObjects(ctx context.Context) context.Context {
 			delete(overlay.Set, key)
 		}
 	}
-	return context.WithValue(ctx, environmentContextKey{}, overlay)
+	return overlay
+}
+
+func RepositoryObjectsEnv(ctx context.Context, env []string) []string {
+	if ctx != nil && ctx.Value(repositoryObjectsContextKey{}) == true {
+		return (runenv.Overlay{Unset: objectDirectoryOverrides}).Apply(env)
+	}
+	return env
 }
 
 // WithEnvironment freezes an environment overlay into ctx for Git commands
@@ -47,7 +58,7 @@ func nonInteractiveEnvForContext(ctx context.Context, dir string) []string {
 			base = overlay.Apply(base)
 		}
 	}
-	return NonInteractiveEnvFrom(base, dir)
+	return NonInteractiveEnvFrom(RepositoryObjectsEnv(ctx, base), dir)
 }
 
 // NonInteractiveEnv returns the environment for a subprocess that may invoke
