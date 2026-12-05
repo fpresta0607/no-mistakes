@@ -74,8 +74,12 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (resul
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			if runErr == nil {
 				result, runErr = pp.failedResult(), ctxErr
+			} else if !errors.Is(runErr, ctxErr) {
+				runErr = errors.Join(runErr, ctxErr)
 			}
-			runErr = fmt.Errorf("%s; %w", pp.interruptedEvidence(), runErr)
+			runErr = fmt.Errorf("%s; %w", pp.streamSummary(), runErr)
+		} else if opts.TimeoutEvidence != nil {
+			*opts.TimeoutEvidence = pp.streamSummary()
 		}
 		emitAgentExited(opts, "pi", pid, runErr)
 	}()
@@ -418,7 +422,7 @@ func (p *piParser) handleEvent(event map[string]any) {
 	}
 }
 
-func (p *piParser) interruptedEvidence() string {
+func (p *piParser) streamSummary() string {
 	end := "absent"
 	if p.agentEnded {
 		end = "observed"

@@ -703,11 +703,13 @@ func TestRunAgent_PromptFormatFallbackResetsPriorAttemptActivity(t *testing.T) {
 func TestRunAgent_FallbackWithoutLaunchMeasuresSilenceFromAttempt(t *testing.T) {
 	t.Parallel()
 	const firstAttemptDuration = 100 * time.Millisecond
+	const firstReport = "pi stream: tool starts=1, tool updates=0, tool ends=1, output tool=absent, agent_end=absent"
 	var fallbackStarted time.Time
 	first := &hangingAgent{
 		name: "unavailable",
-		runFn: func(_ context.Context, _ agent.RunOpts) (*agent.Result, error) {
+		runFn: func(_ context.Context, opts agent.RunOpts) (*agent.Result, error) {
 			time.Sleep(firstAttemptDuration)
+			*opts.TimeoutEvidence = firstReport
 			return nil, errors.New("unavailable exited: before replacement")
 		},
 	}
@@ -735,6 +737,9 @@ func TestRunAgent_FallbackWithoutLaunchMeasuresSilenceFromAttempt(t *testing.T) 
 	start := strings.Index(text, prefix)
 	if start < 0 || !strings.Contains(text, "never reported a subprocess start") {
 		t.Fatalf("error = %q, want measured pre-launch fallback silence", text)
+	}
+	if strings.Contains(text, firstReport) {
+		t.Fatalf("timeout attributed the first attempt's stream to its replacement: %s", text)
 	}
 	durationText := strings.Fields(text[start+len(prefix):])[0]
 	reported, parseErr := time.ParseDuration(durationText)

@@ -2,11 +2,13 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agent"
 )
@@ -28,6 +30,69 @@ func writeFakePiExecutable(t *testing.T, dir, posixScript, windowsScript string)
 		t.Fatalf("write fake pi: %v", err)
 	}
 	return bin
+}
+
+func TestPiDeadlineDuringRecordingKeepsStreamEvidence(t *testing.T) {
+	dir := t.TempDir()
+	const events = `{"type":"tool_execution_start"}
+{"type":"tool_execution_update","partialResult":{"content":"private progress"}}
+{"type":"tool_execution_end","toolName":"no_mistakes_output","toolCallId":"one","isError":false,"result":{"terminate":true,"details":{"output":{"findings":[]}}}}
+{"type":"agent_end","messages":[{"role":"assistant","content":"finished"}]}
+`
+	if err := os.WriteFile(filepath.Join(dir, "events"), []byte(events), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := writeFakePiExecutable(t, dir, "#!/bin/sh\ncat >/dev/null\ncat events\n", "@echo off\r\nmore >nul\r\ntype events\r\n")
+	pi, err := agent.New("pi", bin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backstop := &timeoutAgent{inner: pi, timeout: time.Minute}
+	for _, tc := range []struct {
+		name          string
+		isDirect      bool
+		waitOnAttempt bool
+	}{
+		{name: "exit recording"},
+		{name: "attempt recording", waitOnAttempt: true},
+		{name: "direct call under a caller deadline", isDirect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			opts := agent.RunOpts{CWD: dir, Prompt: "review"}
+			if !tc.waitOnAttempt {
+				opts.OnLifecycle = func(event agent.LifecycleEvent) {
+					if event.Phase == agent.LifecyclePhaseExit {
+						if !strings.Contains(event.Message, "status=success") || ctx.Err() != nil {
+							t.Errorf("Pi must have finished before exit recording, got %q (%v)", event.Message, ctx.Err())
+						}
+						<-ctx.Done()
+					}
+				}
+			} else {
+				opts.OnAttempt = func(attempt agent.Attempt) {
+					if attempt.Err != nil || ctx.Err() != nil {
+						t.Errorf("Pi must have finished before attempt recording, got %v (%v)", attempt.Err, ctx.Err())
+					}
+					<-ctx.Done()
+				}
+			}
+
+			sctx := &StepContext{Ctx: ctx, Agent: backstop}
+			run := sctx.RunAgentContext
+			if tc.isDirect {
+				run = backstop.Run
+			}
+			result, err := run(ctx, opts)
+
+			const summary = "pi stream: tool starts=1, tool updates=1, tool ends=1, output tool=observed, agent_end=observed"
+			if result != nil || !errors.Is(err, context.DeadlineExceeded) || strings.Count(err.Error(), summary) != 1 || strings.Contains(err.Error(), "private progress") {
+				t.Fatalf("result = %+v, error = %v, want rejected late output with its bounded stream evidence", result, err)
+			}
+		})
+	}
 }
 
 // TestRunSessions_PiAdapterPersistsAndFallsBack drives the real piAgent

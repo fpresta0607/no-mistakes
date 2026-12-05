@@ -539,20 +539,20 @@ func TestRunWithRetry_ExhaustsRetries(t *testing.T) {
 	}
 }
 
-func TestRunWithRetry_InterruptedPiToolCountKeepsAdapterError(t *testing.T) {
-	for _, count := range []int{429, 503, 529} {
-		t.Run(fmt.Sprint(count), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-			defer cancel()
-			report := fmt.Errorf("pi stream: tool ends=%d; pi exited: signal: killed", count)
-			_, err := runWithRetry(ctx, "pi", RunOpts{}, 1, classifyTransient, nil, nil, func() (*Result, error) {
-				<-ctx.Done()
-				return nil, report
-			})
-			if err != report || IsTerminalProviderError(err) {
-				t.Fatalf("error = %v, want the original interrupted attempt eligible for crash retry", err)
-			}
-		})
+func TestRunWithRetry_CompletedFailureKeepsBudgetExhaustionDuringRecording(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	providerErr := errors.New("HTTP 503")
+	attempts := 0
+	opts := RunOpts{OnAttempt: func(Attempt) { <-ctx.Done() }}
+
+	_, err := runWithRetry(ctx, "pi", opts, 1, classifyTransient, nil, nil, func() (*Result, error) {
+		attempts++
+		return nil, providerErr
+	})
+
+	if attempts != 1 || !errors.Is(err, providerErr) || !IsTerminalProviderError(err) {
+		t.Fatalf("after %d attempts, error = %v, want completed provider failure with no budget for a retry", attempts, err)
 	}
 }
 

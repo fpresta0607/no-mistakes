@@ -812,6 +812,67 @@ printf 'pi rejected the prompt\n' >&2
 	}
 }
 
+func TestPiAgent_InterruptedToolCountsKeepAdapterError(t *testing.T) {
+	dir := t.TempDir()
+	events := strings.Repeat(`{"type":"tool_execution_start"}`+"\n", 503) +
+		strings.Repeat(`{"type":"tool_execution_update"}`+"\n", 529) +
+		strings.Repeat(`{"type":"tool_execution_end"}`+"\n", 429) +
+		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ready"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "events"), []byte(events), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := writeFakePi(t, dir, "#!/bin/sh\ncat >/dev/null\ncat events\nsleep 30\n",
+		"@echo off\r\nmore >nul\r\ntype events\r\nping -n 31 127.0.0.1 >nul\r\n")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, err := (&piAgent{bin: bin}).Run(ctx, RunOpts{Prompt: "review", CWD: dir, OnChunk: func(chunk string) {
+		if chunk == "ready" {
+			cancel()
+		}
+	}})
+
+	if !errors.Is(err, context.Canceled) || IsTerminalProviderError(err) || !strings.Contains(err.Error(), "tool starts=503, tool updates=529, tool ends=429") {
+		t.Fatalf("error = %v, want the interrupted stream and no exhausted provider retries", err)
+	}
+}
+
+func TestPiAgent_CompletedProviderFailureStaysExhaustedDuringRecording(t *testing.T) {
+	defer withFastBackoff(t)()
+	dir := t.TempDir()
+	bin := writeFakePi(t, dir, "#!/bin/sh\ncat >/dev/null\necho 'HTTP 503' >&2\nexit 7\n",
+		"@echo off\r\nmore >nul\r\necho HTTP 503 1>&2\r\nexit /b 7\r\n")
+	for _, record := range []string{"exit", "attempt"} {
+		t.Run(record, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			recorded := 0
+			recordFailure := func() {
+				recorded++
+				if recorded == claudeMaxRetries+1 {
+					cancel()
+				}
+			}
+			opts := RunOpts{Prompt: "review", CWD: dir}
+			if record == "exit" {
+				opts.OnLifecycle = func(event LifecycleEvent) {
+					if event.Phase == LifecyclePhaseExit {
+						recordFailure()
+					}
+				}
+			} else {
+				opts.OnAttempt = func(Attempt) { recordFailure() }
+			}
+
+			_, err := (&piAgent{bin: bin}).Run(ctx, opts)
+
+			if recorded != claudeMaxRetries+1 || !IsTerminalProviderError(err) || !strings.Contains(err.Error(), "HTTP 503") {
+				t.Fatalf("after %d attempts, error = %v, want the exhausted provider failure", recorded, err)
+			}
+		})
+	}
+}
+
 func TestPiAgent_RunCancelledByContext(t *testing.T) {
 	dir := t.TempDir()
 	bin := writeFakePi(t, dir, `#!/bin/sh
