@@ -52,6 +52,9 @@ func (snapshot TerminalSnapshot) validateAuthoredRequest(request authoredvalidat
 	if !parent.Status.Terminal() || (parent.Status == types.RunCompleted && !snapshot.IsAuthoredChild) || parent.PushActive || parent.LaunchNonce == nil || parent.LaunchValidationGeneration == nil || parent.LaunchIntentDigest == nil || parent.LaunchAssertion == nil {
 		return fmt.Errorf("authored admission requires a terminal predecessor that did not complete, or a completed authored child, with its original launch receipt and no active publisher")
 	}
+	if err := snapshot.ValidateMissingAnchor(request.MissingAnchorAttestation); err != nil {
+		return err
+	}
 	if err := snapshot.validateNativeRefusals(); err != nil {
 		return err
 	}
@@ -91,6 +94,20 @@ func (snapshot TerminalSnapshot) validateAuthoredRequest(request authoredvalidat
 		}
 	} else if parent.PushGeneration == nil || parent.PushTargetFingerprint == nil || request.PublishedHeadSHA != *parent.LastPushedSHA || request.PushGeneration != *parent.PushGeneration || request.PushTargetFingerprint != *parent.PushTargetFingerprint {
 		return fmt.Errorf("authored admission publication head, target or generation changed")
+	}
+	return nil
+}
+
+// ValidateMissingAnchor restricts an explicit loss acknowledgement to an
+// unchanged authored child that failed before any validation step started.
+func (snapshot TerminalSnapshot) ValidateMissingAnchor(loss *authoredvalidation.MissingAnchorAttestation) error {
+	if loss == nil {
+		return nil
+	}
+	parent := &snapshot.Run
+	prefix := "authored admission setup failed before the child started: recovery anchor " + loss.Ref + " exists but is not the verified commit " + loss.CandidateSHA + ": "
+	if !snapshot.IsAuthoredChild || parent.Status != types.RunFailed || parent.Error == nil || !strings.HasPrefix(*parent.Error, prefix) || !strings.Contains(*parent.Error, "context deadline exceeded") || len(snapshot.Steps) != 0 || parent.HeadSHA != loss.CandidateSHA || parent.SubmittedHeadSHA == nil || *parent.SubmittedHeadSHA != loss.CandidateSHA || parent.LastPushedSHA != nil || parent.PRURL != nil || parent.ReviewApprovedHeadSHA != nil || parent.TerminalHeadVerifiedAt != nil {
+		return fmt.Errorf("missing anchor re-attestation is limited to the unchanged, unstarted child whose anchor setup timed out")
 	}
 	return nil
 }
@@ -266,7 +283,7 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 		proposal.Request.LaunchAssertion, proposal.AssertionProof, piProfile, quotaRouting, proposal.Plan, proposal.Gates, evidenceDir, timestamp, timestamp, current.Run.ID); err != nil {
 		return nil, false, err
 	}
-	proposal.ID, proposal.CreatedAt, proposal.ChildID = newID(), timestamp, childID
+	proposal.ID, proposal.CreatedAt, proposal.ChildID = proposal.Request.Digest(), timestamp, childID
 	child, err := readTerminalSnapshot(tx, childID)
 	if err != nil {
 		return nil, false, err

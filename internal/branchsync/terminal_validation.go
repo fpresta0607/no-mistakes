@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kunchenguid/no-mistakes/internal/authoredvalidation"
 	"github.com/kunchenguid/no-mistakes/internal/custody"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
@@ -13,9 +14,48 @@ import (
 // TerminalValidationAnchors observes recovery evidence without recovering or
 // reconstructing historical source. Every observed anchor must remain exact.
 func TerminalValidationAnchors(ctx context.Context, database *db.DB, gateDir, callerDir, runID string) (map[string]string, error) {
+	return TerminalValidationAnchorsWithAttestation(ctx, database, gateDir, callerDir, runID, nil)
+}
+
+// TerminalValidationAnchorsWithAttestation observes one explicitly admitted
+// missing authored anchor without recreating it or certifying its past.
+func TerminalValidationAnchorsWithAttestation(ctx context.Context, database *db.DB, gateDir, callerDir, runID string, attestation *authoredvalidation.MissingAnchorAttestation) (map[string]string, error) {
 	history, err := database.ValidationHistory(runID)
 	if err != nil {
 		return nil, err
+	}
+	lost := make(map[string]string)
+	bindLoss := func(entry db.ValidationHistoryEntry, loss *authoredvalidation.MissingAnchorAttestation) error {
+		if loss == nil {
+			return nil
+		}
+		if err := entry.Snapshot.ValidateMissingAnchor(loss); err != nil {
+			return err
+		}
+		if entry.Admission == nil || loss.Ref != "refs/no-mistakes/authored-candidate/"+entry.Admission.ID || loss.CandidateSHA != entry.Admission.Request.CandidateSHA || loss.PriorVerification != "unknown" || strings.TrimSpace(loss.Reason) == "" {
+			return fmt.Errorf("missing anchor attestation contradicts the exact failed admission")
+		}
+		if prior, ok := lost[loss.Ref]; ok && prior != loss.CandidateSHA {
+			return fmt.Errorf("missing anchor attestations conflict")
+		}
+		lost[loss.Ref] = loss.CandidateSHA
+		return nil
+	}
+	if len(history) == 0 {
+		return nil, fmt.Errorf("missing validation history")
+	}
+	if err := bindLoss(history[0], attestation); err != nil {
+		return nil, err
+	}
+	for index, entry := range history {
+		if entry.Admission != nil && entry.Admission.Request.MissingAnchorAttestation != nil {
+			if index+1 >= len(history) {
+				return nil, fmt.Errorf("missing attested predecessor")
+			}
+			if err := bindLoss(history[index+1], entry.Admission.Request.MissingAnchorAttestation); err != nil {
+				return nil, err
+			}
+		}
 	}
 	bound := make(map[string]string)
 	bind := func(key, head string) error {
@@ -122,6 +162,12 @@ func TerminalValidationAnchors(ctx context.Context, database *db.DB, gateDir, ca
 		}
 		for ref := range refs {
 			head, exists, err := git.DirectRefTarget(ctx, repository.directory, ref)
+			if expected, isLost := lost[ref]; isLost && repository.name == "gate" {
+				if err != nil || exists || bound[repository.name+"/"+ref] != expected {
+					return nil, fmt.Errorf("attested missing anchor %s changed or is unreadable: %v", ref, err)
+				}
+				continue
+			}
 			if err != nil || !exists {
 				return nil, fmt.Errorf("terminal recovery anchors changed: %s is missing or unreadable: %v", ref, err)
 			}

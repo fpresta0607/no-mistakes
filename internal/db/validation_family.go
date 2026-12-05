@@ -144,6 +144,9 @@ func readValidationFamily(tx *sql.Tx, runID string) (*authoredvalidation.Family,
 			continue
 		}
 		child := entry.Snapshot
+		if loss := event.Request.MissingAnchorAttestation; loss != nil {
+			family.MissingAnchorAttestations = append(family.MissingAnchorAttestations, *loss)
+		}
 		validationChildren[child.Run.ID] = true
 		if child.Run.HeadSHA != event.Request.CandidateSHA {
 			family.HasChildRepairs = true

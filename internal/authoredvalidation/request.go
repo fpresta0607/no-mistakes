@@ -24,6 +24,15 @@ type ControllerPolicy struct {
 	ReviewCycles int    `json:"review_cycles"`
 }
 
+// MissingAnchorAttestation records an operator's explicit acceptance of one
+// missing historical admission anchor, with its former verification unknown.
+type MissingAnchorAttestation struct {
+	Ref               string `json:"ref" toon:"ref"`
+	CandidateSHA      string `json:"candidate_sha" toon:"candidate_sha"`
+	PriorVerification string `json:"prior_verification" toon:"prior_verification"`
+	Reason            string `json:"reason" toon:"reason"`
+}
+
 type Request struct {
 	PredecessorID                string                    `json:"predecessor_id"`
 	SnapshotDigest               string                    `json:"snapshot_digest"`
@@ -46,9 +55,15 @@ type Request struct {
 	TerminalGeneration           string                    `json:"terminal_generation,omitempty"`
 	AcceptUnknownSource          bool                      `json:"accept_unknown_source,omitempty"`
 	SourceAnchors                map[string]string         `json:"source_anchors,omitempty"`
+	MissingAnchorAttestation     *MissingAnchorAttestation `json:"missing_anchor_attestation,omitempty"`
 }
 
 func (request Request) Validate() error {
+	if loss := request.MissingAnchorAttestation; loss != nil {
+		if request.TerminalGeneration == "" || !strings.HasPrefix(loss.Ref, "refs/no-mistakes/authored-candidate/") || loss.CandidateSHA != request.CandidateSHA || loss.PriorVerification != "unknown" || strings.TrimSpace(loss.Reason) == "" || len(loss.Reason) > 4096 {
+			return fmt.Errorf("missing anchor re-attestation requires terminal validation, the exact candidate, unknown prior verification and a reason")
+		}
+	}
 	if request.TerminalGeneration != "" {
 		if strings.TrimSpace(request.TerminalGeneration) != request.TerminalGeneration || len(request.TerminalGeneration) > 128 || request.TerminalGeneration == request.ValidationGeneration || !request.AcceptUnknownSource || request.LaunchAssertion == nil || !request.LaunchAssertion.Apply {
 			return fmt.Errorf("terminal validation requires a distinct generation, explicit unknown-source acceptance and an explicit launch selection")
@@ -116,7 +131,7 @@ func Decode(data []byte) (*Request, error) {
 			return nil, fmt.Errorf("invalid authored admission field")
 		}
 		switch key {
-		case "predecessor_id", "snapshot_digest", "repo_id", "branch", "caller_dir", "candidate_sha", "candidate_tree", "launch_nonce", "validation_generation", "intent_digest", "published_head_sha", "push_generation", "push_target_fingerprint", "controller_policy", "launch_assertion", "predecessor_launch_assertion", "historical_source_completeness", "reason", "terminal_generation", "accept_unknown_source", "source_anchors":
+		case "predecessor_id", "snapshot_digest", "repo_id", "branch", "caller_dir", "candidate_sha", "candidate_tree", "launch_nonce", "validation_generation", "intent_digest", "published_head_sha", "push_generation", "push_target_fingerprint", "controller_policy", "launch_assertion", "predecessor_launch_assertion", "historical_source_completeness", "reason", "terminal_generation", "accept_unknown_source", "source_anchors", "missing_anchor_attestation":
 		default:
 			return nil, fmt.Errorf("unknown or non-canonical authored admission field %q", key)
 		}

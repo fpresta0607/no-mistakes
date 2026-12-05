@@ -353,3 +353,17 @@ func TestAuthoredGateReportsZeroCapacityWithoutOfferingFixOrSkip(t *testing.T) {
 		}
 	}
 }
+
+func TestValidationFamilyShowsMissingAnchorAttestation(t *testing.T) {
+	loss := authoredvalidation.MissingAnchorAttestation{Ref: "refs/no-mistakes/authored-candidate/recorded", CandidateSHA: strings.Repeat("a", 40), PriorVerification: "unknown", Reason: "operator accepted the missing evidence"}
+	family := &authoredvalidation.Family{AdmissionID: "child", PredecessorID: "failed", HistoricalSourceCompleteness: "unknown", MissingAnchorAttestations: []authoredvalidation.MissingAnchorAttestation{loss}}
+	output, err := toon.MarshalString(toon.NewObject(validationFamilyField(family)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{loss.Ref, loss.CandidateSHA, "prior_verification", loss.Reason} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("status omits %q: %s", want, output)
+		}
+	}
+}

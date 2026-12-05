@@ -95,7 +95,7 @@ func newValidationAdmissionCmd(isTerminal bool) *cobra.Command {
 	if isTerminal {
 		command.Use = "validate-terminal"
 		command.Short = "Validate an exact terminal candidate with an explicit fresh harness selection and zero repairs"
-		command.Long = "Admit the exact committed terminal head for fresh validation in a distinct generation.\nExplicitly accept unknown historical dirty/untracked source and select the successor\nharness in the admission file. The predecessor and every known recovery anchor\nremain intact; no gate certification or repair allowance is inherited."
+		command.Long = "Admit the exact committed terminal head for fresh validation in a distinct generation.\nExplicitly accept unknown historical dirty/untracked source and select the successor\nharness in the admission file. Known recovery anchors remain intact; an explicitly\nattested missing anchor is recorded as lost, with prior verification unknown.\nNo gate certification or repair allowance is inherited."
 	}
 	command.Flags().StringVar(&admissionFile, "admission-file", "", "operator-owned JSON binding the predecessor, canonical clean candidate, launch, publication and controller policy assertion")
 	bindAxiWaitFlag(command, &wait)
@@ -119,6 +119,7 @@ func validationFamilyField(family *authoredvalidation.Family) toon.Field {
 		toon.Field{Key: "automatic_repairs_remaining", Value: 0}, toon.Field{Key: "manual_repairs_remaining", Value: 0},
 		toon.Field{Key: "historical_source_completeness", Value: family.HistoricalSourceCompleteness},
 		toon.Field{Key: "policy_origin", Value: family.PolicyOrigin}, toon.Field{Key: "controller_policy_sha256", Value: family.ControllerPolicy.SHA256},
+		toon.Field{Key: "missing_anchor_attestations", Value: family.MissingAnchorAttestations},
 		toon.Field{Key: "spending", Value: phases},
 	)}
 }

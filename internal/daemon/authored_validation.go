@@ -132,7 +132,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		}
 		enterStage("reading the recovery anchors")
 		gateDir := m.paths.RepoDir(repo.ID)
-		anchors, err := branchsync.TerminalValidationAnchors(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID)
+		anchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID, request.MissingAnchorAttestation)
 		if err != nil {
 			return "", err
 		}
@@ -383,7 +383,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 			return "", err
 		}
 		enterStage("confirming the recovery anchors")
-		confirmedAnchors, err := branchsync.TerminalValidationAnchors(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID)
+		confirmedAnchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID, request.MissingAnchorAttestation)
 		if err != nil || !maps.Equal(anchors, confirmedAnchors) {
 			return "", fmt.Errorf("terminal recovery anchors changed before acceptance: %v", err)
 		}
@@ -394,6 +394,26 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		}
 		enterStage("accepting the admission and preparing its worktree")
 		if event == nil {
+			ref := "refs/no-mistakes/authored-candidate/" + request.Digest()
+			if err := custody.PreserveRecoveryAnchor(ctx, gateDir, ref, request.CandidateSHA); err != nil {
+				return "", err
+			}
+			if err := proveAuthoredCheckout(ctx, params.CallerDir, &request, repo); err != nil {
+				return "", err
+			}
+			if head, err := git.Run(ctx, gateDir, "rev-parse", "refs/heads/"+request.Branch+"^{commit}"); err != nil || head != gateHead {
+				return "", fmt.Errorf("gate branch changed during authored admission")
+			}
+			finalAnchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID, request.MissingAnchorAttestation)
+			if err != nil || !maps.Equal(anchors, finalAnchors) {
+				return "", fmt.Errorf("terminal recovery anchors changed before acceptance: %v", err)
+			}
+			if err := proveAuthoredPublication(ctx, &snapshot.Run, inheritedHead, repo, request.CallerDir, cfg, forge); err != nil {
+				return "", err
+			}
+			if ipc.ClientGone(ctx) {
+				return "", errAdmissionClientGone
+			}
 			var plan *verificationplan.Snapshot
 			if snapshot.Run.VerificationPlan != nil {
 				if _, err := snapshot.Run.VerificationPlan.Read(); err != nil {

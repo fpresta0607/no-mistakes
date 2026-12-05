@@ -968,3 +968,55 @@ func TestValidationAdmissionRefusesAStoredAdmissionChangedAfterItWasStored(t *te
 		})
 	}
 }
+
+func TestMissingAnchorAttestationRefusesVerifiedOrStartedHistory(t *testing.T) {
+	database, proposal := admissionFixture(t)
+	event, _, err := database.AcceptValidationAdmission(context.Background(), proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	reason := "authored admission setup failed before the child started: recovery anchor " + ref + " exists but is not the verified commit " + proposal.Request.CandidateSHA + ": context deadline exceeded"
+	if err := database.FailPendingValidationAdmission(event.ChildID, reason); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := database.ReadTerminalSnapshot(event.ChildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loss := &authoredvalidation.MissingAnchorAttestation{Ref: ref, CandidateSHA: proposal.Request.CandidateSHA, PriorVerification: "unknown", Reason: "operator explicitly accepts loss"}
+	if err := snapshot.ValidateMissingAnchor(loss); err != nil {
+		t.Fatalf("unstarted setup failure refused: %v", err)
+	}
+	for _, name := range []string{"verified", "reviewed", "started", "published", "inherited pr", "different failure", "different head"} {
+		t.Run(name, func(t *testing.T) {
+			changed := *snapshot
+			changed.Run = snapshot.Run
+			changed.Steps = append([]StepResult(nil), snapshot.Steps...)
+			switch name {
+			case "verified":
+				value := int64(1)
+				changed.Run.TerminalHeadVerifiedAt = &value
+			case "reviewed":
+				value := proposal.Request.CandidateSHA
+				changed.Run.ReviewApprovedHeadSHA = &value
+			case "inherited pr":
+				value := "https://example.test/pull/1"
+				changed.Run.PRURL = &value
+			case "started":
+				changed.Steps = append(changed.Steps, StepResult{})
+			case "published":
+				value := proposal.Request.CandidateSHA
+				changed.Run.LastPushedSHA = &value
+			case "different failure":
+				value := "authored admission setup failed before the child started: worktree creation failed"
+				changed.Run.Error = &value
+			case "different head":
+				changed.Run.HeadSHA = strings.Repeat("a", 40)
+			}
+			if err := changed.ValidateMissingAnchor(loss); err == nil {
+				t.Fatal("accepted unsafe history")
+			}
+		})
+	}
+}
