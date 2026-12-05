@@ -539,6 +539,18 @@ func TestRunAgent_TimeoutPreservesWhatTheAdapterReported(t *testing.T) {
 	}
 }
 
+func TestDiagnoseAgentTimeoutOmitsItsOwnCauseAsAdapterReport(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("review agent timeout")
+	err := diagnoseAgentTimeout("", "", newAgentActivity(), cause, cause)
+	if strings.Contains(err.Error(), "agent reported:") {
+		t.Fatalf("error = %q, want no adapter report for the pipeline's own cause", err)
+	}
+	if !errors.Is(err, cause) {
+		t.Fatalf("error = %v, want the timeout cause to remain matchable", err)
+	}
+}
+
 func TestRunAgent_NativeSubprocessLivenessCountsAsObservedOutput(t *testing.T) {
 	t.Parallel()
 	// Adapters forward only assistant prose to OnChunk, so a long tool-using

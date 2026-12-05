@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -272,7 +273,9 @@ func TestReviewStep_PiStreamingDeadlineAndIndependentExit(t *testing.T) {
 			dir, baseSHA, headSHA := setupGitRepo(t)
 			sctx := newTestContextWithDBRecords(t, pi, dir, baseSHA, headSHA, config.Commands{})
 			sctx.Config.Agent = types.AgentPi
-			sctx.Config.ReviewAgentTimeout = 5 * time.Second
+			if tc.wantBudget {
+				sctx.Config.ReviewAgentTimeout = 20 * time.Second
+			}
 			steps := []pipeline.Step{&ReviewStep{}, &TestStep{}, &DocumentStep{}, &LintStep{}, &PushStep{}, &PRStep{}, &CIStep{}}
 			executor := pipeline.NewExecutor(sctx.DB, paths.WithRoot(t.TempDir()), sctx.Config, pi, steps, nil)
 
@@ -307,12 +310,15 @@ func TestReviewStep_PiStreamingDeadlineAndIndependentExit(t *testing.T) {
 			}
 			if tc.wantBudget {
 				for _, want := range []string{
-					"agent review reached its invocation budget after 5s (absolute deadline; no still-working cap is set",
+					"agent review reached its invocation budget after 20s (absolute deadline; no still-working cap is set",
 					"last produced output",
 				} {
 					if !strings.Contains(report, want) {
 						t.Errorf("review failure = %q, want %q", report, want)
 					}
+				}
+				if !regexp.MustCompile(`\(([2-9]|[1-9][0-9]+) observed\)`).MatchString(report) {
+					t.Errorf("review failure = %q, want more than the initial observed event", report)
 				}
 				if strings.Contains(report, "private argument") || strings.Contains(report, "private update") {
 					t.Error("timeout diagnostic exposed a tool payload")

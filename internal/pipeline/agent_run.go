@@ -631,8 +631,10 @@ func diagnoseAgentTimeout(prefix, bound string, activity *agentActivity, adapter
 		parts = append(parts, prefix)
 	}
 	parts = append(parts, activity.evidence())
-	if clause := agentReportClause(adapterErr); clause != "" {
-		parts = append(parts, clause)
+	if adapterErr != nil && !(errors.Is(adapterErr, cause) && adapterErr.Error() == cause.Error()) {
+		if clause := agentReportClause(adapterErr); clause != "" {
+			parts = append(parts, clause)
+		}
 	}
 	return &agentInvocationError{
 		message: strings.Join(parts, "; "),
