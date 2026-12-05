@@ -768,7 +768,7 @@ A late successful return after cancellation is rejected, so post-agent commits a
 Work a parked repair turn left uncommitted enters a commit only on the operator's `fix`, and a round then checks it.
 
 The diagnostic names which bound cut the invocation and how long it ran, and separately reports what activity was actually measured.
-With no still-working cap set it reads `after 30m0s (absolute deadline; no still-working cap is set; ran 30m0s)`, which claims nothing about output or child processes because nothing checked them.
+For example, with a 30-minute budget and no still-working cap, it reads `after 30m0s (absolute deadline; no still-working cap is set; ran 30m0s)` even if the agent streamed output until the deadline.
 With a cap set it reads `after 30m0s (stall budget, then no recent output or live child process; ran 42m0s)` for a turn that went idle, or `at its 1h0m0s still-working cap (silent budget 30m0s; ran 1h0m0s)` for a turn that reached the cap.
 Evidence resets whenever a retry or fallback starts a replacement attempt, including provider fallback, failed session resume, and OpenCode's prompt-only structured-output fallback, so the diagnostic describes only the attempt that reached the deadline:
 
@@ -786,7 +786,9 @@ Helpers it keeps alive for the whole turn, such as the ACP agent under `acpx` or
 A helper started less than about a second before the agent's first output, with no output after it, cannot be told apart from a tool that output announced, so it counts as work and can hold a hung turn open until the still-working cap.
 Agents that report no subprocess, and hosts where the process table cannot be read, get no such extension.
 [`step_quiet_warning`](#step_quiet_warning) remains a separate status-only signal; configuring it does not change the 10-minute quiet window that cancels a previously-working turn after the stall budget.
-Any substantive report from the agent adapter - for a native agent, its exit status and captured stderr - is appended to the diagnostic as `agent reported: ...`; credential-bearing URLs are redacted and the report is length-bounded before it can reach logs or findings.
+If the adapter also reports an error, the timeout diagnostic appends `agent reported: ... (timing relative to deadline unknown)`.
+For a native agent, the report can include its exit status and captured stderr.
+The pipeline redacts credential-bearing URLs and limits the report's length before it reaches logs or findings.
 A bare context cancellation is omitted because it adds no evidence.
 
 |         |                        |

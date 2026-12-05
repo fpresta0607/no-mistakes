@@ -446,11 +446,8 @@ func observeAgentActivity(opts *agent.RunOpts) *agentActivity {
 			activity.observeProviderWait()
 		case agent.LifecyclePhaseExit:
 			activity.observeExit()
-			// Exit is the deadline's own consequence: cancelling the context
-			// kills the subprocess and the adapter reports it. Counting that as
-			// agent output would make every timeout claim the agent was busy
-			// until the last instant, which is the fabricated-evidence problem
-			// this measurement replaces.
+			// Cancellation can terminate the subprocess. Counting an exit as
+			// output would make a quiet process appear active at the deadline.
 		default:
 			// Unknown lifecycle phases are adapter control metadata, not evidence
 			// of assistant text or subprocess output.
@@ -505,9 +502,8 @@ func (b *agentBudget) bound(deadlineExceeded bool) string {
 		b.timeout, ran)
 }
 
-// AgentBudgetBound renders which bound cut an invocation for a step's own
-// timeout message: the silent budget or the still-working cap, plus the
-// elapsed time.
+// AgentBudgetBound reports the limit that ended the invocation and the elapsed
+// time for use in a step's timeout message.
 // Errors the shared seam did not diagnose fall back to naming timeout.
 func AgentBudgetBound(err error, timeout time.Duration) string {
 	var inv *agentInvocationError

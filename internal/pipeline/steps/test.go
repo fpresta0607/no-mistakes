@@ -1403,9 +1403,7 @@ func porcelainPaths(status string) []string {
 	return paths
 }
 
-// testAgentError renders a Test-invocation budget expiry. The shared
-// agent-run seam supplies which bound cut the turn (silent budget, stall budget, or still-working cap),
-// how long it ran, and the measured activity evidence.
+// testAgentError uses pipeline.AgentBudgetBound for Test's timeout diagnostic.
 func testAgentError(timeout time.Duration, prefix string, err error) error {
 	if timeout > 0 && errors.Is(err, errTestAgentTimeout) {
 		return fmt.Errorf("%s timed out %s: %w", prefix, pipeline.AgentBudgetBound(err, timeout), err)

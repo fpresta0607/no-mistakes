@@ -1178,9 +1178,7 @@ func reviewAgentWorkingTimeout(cfg *config.Config) time.Duration {
 
 var errReviewAgentTimeout = errors.New("review agent timeout")
 
-// reviewAgentError renders one review invocation's budget expiry. The shared
-// agent-run seam supplies which bound cut the turn (silent budget, stall budget, or still-working cap),
-// how long it ran, and the measured activity evidence.
+// reviewAgentError uses pipeline.AgentBudgetBound for Review's timeout diagnostic.
 func reviewAgentError(timeout time.Duration, prefix string, err error) error {
 	if timeout > 0 && errors.Is(err, errReviewAgentTimeout) {
 		return fmt.Errorf("%s reached its invocation budget %s: %w", prefix, pipeline.AgentBudgetBound(err, timeout), err)
