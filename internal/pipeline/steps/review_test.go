@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -221,6 +222,106 @@ func TestReviewStep_PartialReviewedPathsDoesNotGrantApproval(t *testing.T) {
 			}
 			if !strings.Contains(joined, tc.wantLog) {
 				t.Fatalf("log missing %q; logs:\n%s", tc.wantLog, joined)
+			}
+		})
+	}
+}
+
+func TestReviewStep_PiStreamingDeadlineAndIndependentExit(t *testing.T) {
+	t.Parallel()
+	const events = `{"type":"tool_execution_start","args":{"command":"private argument"}}
+{"type":"tool_execution_end","toolName":"no_mistakes_output","toolCallId":"one","isError":false,"result":{"terminate":true,"details":{"output":{"findings":[]}}}}
+{"type":"tool_execution_start"}
+{"type":"tool_execution_update","partialResult":{"content":"private update"}}
+{"type":"tool_execution_update"}
+`
+	for _, tc := range []struct {
+		name       string
+		posix      string
+		windows    string
+		wantBudget bool
+	}{
+		{
+			name:       "deadline while streaming",
+			posix:      "while :; do echo '{\"type\":\"turn_start\"}'; sleep 1; done",
+			windows:    ":again\r\necho {\"type\":\"turn_start\"}\r\nping -n 2 127.0.0.1 >nul\r\ngoto again",
+			wantBudget: true,
+		},
+		{
+			name:    "independent process failure",
+			posix:   "echo 'provider failed' >&2\nexit 7",
+			windows: "echo provider failed 1>&2\r\nexit /b 7",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := "pi"
+			script := "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo 0.99.1; exit 0; fi\ncat >/dev/null\ncat \"$0.events\"\n" + tc.posix + "\n"
+			if runtime.GOOS == "windows" {
+				name = "pi.cmd"
+				script = "@echo off\r\nif \"%~1\"==\"--version\" (echo 0.99.1& exit /b 0)\r\nmore >nul\r\ntype \"%~f0.events\"\r\n" + tc.windows + "\r\n"
+			}
+			bin := filepath.Join(t.TempDir(), name)
+			writeFakeExecutable(t, bin, script)
+			if err := os.WriteFile(bin+".events", []byte(events), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			pi, err := agent.New(types.AgentPi, bin, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, baseSHA, headSHA := setupGitRepo(t)
+			sctx := newTestContextWithDBRecords(t, pi, dir, baseSHA, headSHA, config.Commands{})
+			sctx.Config.Agent = types.AgentPi
+			sctx.Config.ReviewAgentTimeout = 5 * time.Second
+			steps := []pipeline.Step{&ReviewStep{}, &TestStep{}, &DocumentStep{}, &LintStep{}, &PushStep{}, &PRStep{}, &CIStep{}}
+			executor := pipeline.NewExecutor(sctx.DB, paths.WithRoot(t.TempDir()), sctx.Config, pi, steps, nil)
+
+			if err := executor.Execute(sctx.Ctx, sctx.Run, sctx.Repo, dir); err == nil {
+				t.Fatal("incomplete Pi review succeeded")
+			}
+			run, err := sctx.DB.GetRun(sctx.Run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.Status != types.RunFailed || run.ReviewApprovedHeadSHA != nil || run.Error == nil {
+				t.Fatalf("status = %s, approved head = %q, error = %q, want failed review without approval", run.Status, deref(run.ReviewApprovedHeadSHA), deref(run.Error))
+			}
+			storedSteps, err := sctx.DB.GetStepsByRun(run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(storedSteps) != len(steps) {
+				t.Fatalf("stored %d steps, want %d", len(storedSteps), len(steps))
+			}
+			if storedSteps[0].Status != types.StepStatusFailed || storedSteps[0].Error == nil {
+				t.Fatalf("stored review = %+v, want a failed review with an error", storedSteps[0])
+			}
+			for _, step := range storedSteps[1:] {
+				if step.Status != types.StepStatusPending {
+					t.Errorf("later step %s = %s, want pending", step.StepName, step.Status)
+				}
+			}
+			report := *storedSteps[0].Error
+			if !strings.Contains(*run.Error, report) {
+				t.Fatalf("run error = %q, want persisted review error %q", *run.Error, report)
+			}
+			if tc.wantBudget {
+				for _, want := range []string{
+					"agent review reached its invocation budget after 5s (absolute deadline; no still-working cap is set",
+					"last produced output",
+				} {
+					if !strings.Contains(report, want) {
+						t.Errorf("review failure = %q, want %q", report, want)
+					}
+				}
+				if strings.Contains(report, "private argument") || strings.Contains(report, "private update") {
+					t.Error("timeout diagnostic exposed a tool payload")
+				}
+				if strings.Contains(report, "agent reported:") && !strings.Contains(report, "timing relative to deadline unknown") {
+					t.Errorf("timeout failure = %q, want the adapter report's timing marked unknown", report)
+				}
+			} else if !strings.Contains(report, "exit status 7") || !strings.Contains(report, "provider failed") || strings.Contains(report, "invocation budget") {
+				t.Errorf("review failure = %q, want independent Pi failure", report)
 			}
 		})
 	}

@@ -175,7 +175,7 @@ func TestRunAgent_StreamingWithoutAWorkingCapStopsAtTheSilentBudget(t *testing.T
 	if elapsed >= 2*time.Second {
 		t.Fatalf("unset cap let a working agent run %s, want a cut at the %s silent budget", elapsed, stall)
 	}
-	want := regexp.MustCompile(`^agent timed out after 40ms \(silent budget; no still-working cap is set; ran \S+\); agent last produced output \S+ ago \(\d+ observed\)$`)
+	want := regexp.MustCompile(`^agent timed out after 40ms \(absolute deadline; no still-working cap is set; ran \S+\); agent last produced output \S+ ago \(\d+ observed\)$`)
 	if !want.MatchString(err.Error()) {
 		t.Fatalf("error = %q, want the unset-cap bound followed only by the measured activity", err)
 	}
@@ -527,6 +527,9 @@ func TestRunAgent_TimeoutPreservesWhatTheAdapterReported(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "provider authentication required") {
 		t.Fatalf("error = %q, want the adapter's own report preserved", err)
+	}
+	if !strings.Contains(err.Error(), "timing relative to deadline unknown") {
+		t.Fatalf("error = %q, want the adapter report's timing marked unknown", err)
 	}
 	if !errors.Is(err, ErrAgentTimeout) {
 		t.Fatalf("error = %v, want ErrAgentTimeout to stay matchable", err)
@@ -1147,7 +1150,7 @@ func TestRunAgent_LaunchedAgentWithoutAChildIsCutAtTheStallBudget(t *testing.T) 
 	if elapsed >= 2*stall {
 		t.Fatalf("childless agent ran %s, want a cut at the %s stall budget", elapsed, stall)
 	}
-	if !strings.Contains(err.Error(), "silent budget; no still-working cap is set") {
+	if !strings.Contains(err.Error(), "absolute deadline; no still-working cap is set") {
 		t.Fatalf("error = %q, want the silent budget named as the bound", err)
 	}
 }

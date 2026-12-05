@@ -494,7 +494,7 @@ type agentBudget struct {
 func (b *agentBudget) bound(deadlineExceeded bool) string {
 	ran := roundActivity(time.Since(b.start))
 	if b.working <= 0 {
-		return fmt.Sprintf("after %s (silent budget; no still-working cap is set; ran %s)",
+		return fmt.Sprintf("after %s (absolute deadline; no still-working cap is set; ran %s)",
 			b.timeout, ran)
 	}
 	if deadlineExceeded {
@@ -666,7 +666,7 @@ func agentReportClause(err error) string {
 	if len([]rune(text)) > max {
 		text = string([]rune(text)[:max]) + "..."
 	}
-	return "agent reported: " + text
+	return "agent reported: " + text + " (timing relative to deadline unknown)"
 }
 
 // agentInvocationError carries both the deadline cause (so a step's own
