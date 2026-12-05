@@ -58,13 +58,27 @@ func (a *piAgent) Run(ctx context.Context, opts RunOpts) (*Result, error) {
 
 func (a *piAgent) Close() error { return nil }
 
-func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Result, error) {
+func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (result *Result, runErr error) {
 	if opts.Session != nil && opts.Session.ID != "" && !isPiSessionID(opts.Session.ID) {
 		// Pi accepts a path or partial UUID for --session. no-mistakes persists
 		// only the full UUID that Pi minted, so corrupt local metadata cannot
 		// turn a recovery attempt into an arbitrary session-file selection.
 		return nil, fmt.Errorf("invalid pi session identity")
 	}
+	var pid int
+	pp := &piParser{onChunk: opts.OnChunk}
+	defer func() {
+		if pid == 0 {
+			return
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if runErr == nil {
+				result, runErr = pp.failedResult(), ctxErr
+			}
+			runErr = fmt.Errorf("%s; %w", pp.interruptedEvidence(), runErr)
+		}
+		emitAgentExited(opts, "pi", pid, runErr)
+	}()
 	args := a.buildArgs(opts.Session)
 	if strict {
 		extension, cleanup, err := preparePiOutput(opts.JSONSchema)
@@ -90,7 +104,7 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 		return nil, fmt.Errorf("pi start: %w", err)
 	}
 	defer started.closePipes()
-	pid := started.pid()
+	pid = started.pid()
 	emitAgentStarted(opts, "pi", pid)
 
 	prompt := buildPiPrompt(opts.Prompt, opts.JSONSchema, strict)
@@ -104,18 +118,12 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 		stderrBuf, _ = io.ReadAll(started.stderr)
 	}()
 
-	pp := &piParser{onChunk: opts.OnChunk}
 	if err := pp.parse(ctx, started.stdout); err != nil {
 		err = started.waitAfterParseError(err)
 		if !started.closedByWaitDelay(err) || !pp.agentEnded {
 			stderrWG.Wait()
 			err = errors.Join(err, piStdinError(<-stdinErrCh))
-			retErr := fmt.Errorf("pi parse events (result received: %t): %w", pp.agentEnded, err)
-			if ctx.Err() != nil {
-				retErr = fmt.Errorf("%s; %w", pp.interruptedEvidence(), retErr)
-			}
-			emitAgentExited(opts, "pi", pid, retErr)
-			return pp.failedResult(), retErr
+			return pp.failedResult(), fmt.Errorf("pi parse events (result received: %t): %w", pp.agentEnded, err)
 		}
 	}
 
@@ -180,10 +188,6 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 		if stderr != "" {
 			retErr = fmt.Errorf("pi exited: %w: %s", errors.Join(waitErr, stdinErr), stderr)
 		}
-		if ctx.Err() != nil {
-			retErr = fmt.Errorf("%s; %w", pp.interruptedEvidence(), retErr)
-		}
-		emitAgentExited(opts, "pi", pid, retErr)
 		if errors.Is(waitErr, ErrCompletionUnverified) && stdinErr == nil && pp.agentEnded {
 			if res, finishErr := finished(); finishErr == nil {
 				return res, retErr
@@ -195,13 +199,10 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (*Resu
 		if stderr != "" {
 			stdinErr = fmt.Errorf("%w: %s", stdinErr, stderr)
 		}
-		emitAgentExited(opts, "pi", pid, stdinErr)
 		return pp.failedResult(), stdinErr
 	}
 
-	res, err := finished()
-	emitAgentExited(opts, "pi", pid, err)
-	return res, err
+	return finished()
 }
 
 func (p *piParser) failedResult() *Result {
@@ -353,6 +354,7 @@ type piParser struct {
 	agentEnded  bool
 	outputTools map[string]string
 	toolStarts  int
+	toolUpdates int
 	toolEnds    int
 }
 
@@ -408,6 +410,8 @@ func (p *piParser) handleEvent(event map[string]any) {
 		p.rememberAgentEnd(event["messages"])
 	case "tool_execution_start":
 		p.toolStarts++
+	case "tool_execution_update":
+		p.toolUpdates++
 	case "tool_execution_end":
 		p.toolEnds++
 		p.rememberOutputTool(event)
@@ -423,7 +427,7 @@ func (p *piParser) interruptedEvidence() string {
 	if len(p.outputTools) > 0 {
 		output = "observed"
 	}
-	return fmt.Sprintf("pi stream: tool starts=%d, tool ends=%d, output tool=%s, agent_end=%s", p.toolStarts, p.toolEnds, output, end)
+	return fmt.Sprintf("pi stream: tool starts=%d, tool updates=%d, tool ends=%d, output tool=%s, agent_end=%s", p.toolStarts, p.toolUpdates, p.toolEnds, output, end)
 }
 
 func (p *piParser) rememberAssistant(raw any) {

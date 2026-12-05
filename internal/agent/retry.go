@@ -124,7 +124,7 @@ func runWithRetry(
 		completedAt := time.Now()
 		lastDuration = completedAt.Sub(startedAt)
 		emitAgentAttempt(opts, name, result, err, startedAt, completedAt)
-		if err == nil || IsSafetyRefusal(err) {
+		if err == nil || ctx.Err() != nil || IsSafetyRefusal(err) {
 			return result, err
 		}
 		lastResult = result

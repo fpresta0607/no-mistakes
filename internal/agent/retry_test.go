@@ -539,6 +539,23 @@ func TestRunWithRetry_ExhaustsRetries(t *testing.T) {
 	}
 }
 
+func TestRunWithRetry_InterruptedPiToolCountKeepsAdapterError(t *testing.T) {
+	for _, count := range []int{429, 503, 529} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+			defer cancel()
+			report := fmt.Errorf("pi stream: tool ends=%d; pi exited: signal: killed", count)
+			_, err := runWithRetry(ctx, "pi", RunOpts{}, 1, classifyTransient, nil, nil, func() (*Result, error) {
+				<-ctx.Done()
+				return nil, report
+			})
+			if err != report || IsTerminalProviderError(err) {
+				t.Fatalf("error = %v, want the original interrupted attempt eligible for crash retry", err)
+			}
+		})
+	}
+}
+
 func TestRunWithRetry_RespectsContextCancellation(t *testing.T) {
 	// Use a real backoff that would normally take ~1s, but cancel ctx
 	// before the first sleep finishes to confirm short-circuit.
