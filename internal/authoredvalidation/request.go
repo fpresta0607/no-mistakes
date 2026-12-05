@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -115,40 +116,22 @@ func Decode(data []byte) (*Request, error) {
 	if len(data) > MaxBytes {
 		return nil, fmt.Errorf("authored admission exceeds %d bytes", MaxBytes)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	first, err := decoder.Token()
-	if err != nil || first != json.Delim('{') {
-		return nil, fmt.Errorf("authored admission must be a JSON object")
+	fields, err := canonicalObjectFields(data, "authored admission",
+		"predecessor_id", "snapshot_digest", "repo_id", "branch", "caller_dir", "candidate_sha", "candidate_tree", "launch_nonce",
+		"validation_generation", "intent_digest", "published_head_sha", "push_generation", "push_target_fingerprint", "controller_policy",
+		"launch_assertion", "predecessor_launch_assertion", "historical_source_completeness", "reason", "terminal_generation",
+		"accept_unknown_source", "source_anchors", "missing_anchor_attestation")
+	if err != nil {
+		return nil, err
 	}
-	fields := make(map[string]json.RawMessage)
-	for decoder.More() {
-		token, err := decoder.Token()
+	if loss, exists := fields["missing_anchor_attestation"]; exists {
+		attestationFields, err := canonicalObjectFields(loss, "missing anchor attestation", "ref", "candidate_sha", "prior_verification", "reason")
 		if err != nil {
 			return nil, err
 		}
-		key, isString := token.(string)
-		if !isString {
-			return nil, fmt.Errorf("invalid authored admission field")
+		if len(attestationFields) != 4 {
+			return nil, fmt.Errorf("missing anchor attestation requires ref, candidate_sha, prior_verification and reason")
 		}
-		switch key {
-		case "predecessor_id", "snapshot_digest", "repo_id", "branch", "caller_dir", "candidate_sha", "candidate_tree", "launch_nonce", "validation_generation", "intent_digest", "published_head_sha", "push_generation", "push_target_fingerprint", "controller_policy", "launch_assertion", "predecessor_launch_assertion", "historical_source_completeness", "reason", "terminal_generation", "accept_unknown_source", "source_anchors", "missing_anchor_attestation":
-		default:
-			return nil, fmt.Errorf("unknown or non-canonical authored admission field %q", key)
-		}
-		if _, exists := fields[key]; exists {
-			return nil, fmt.Errorf("duplicate authored admission field %q", key)
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-		fields[key] = value
-	}
-	if _, err := decoder.Token(); err != nil {
-		return nil, err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, fmt.Errorf("authored admission has trailing input")
 	}
 	var request Request
 	strict := json.NewDecoder(bytes.NewReader(data))
@@ -160,6 +143,40 @@ func Decode(data []byte) (*Request, error) {
 		return nil, err
 	}
 	return &request, nil
+}
+
+func canonicalObjectFields(data []byte, object string, allowedFields ...string) (map[string]json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	first, err := decoder.Token()
+	if err != nil || first != json.Delim('{') {
+		return nil, fmt.Errorf("%s must be a JSON object", object)
+	}
+	fields := make(map[string]json.RawMessage)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, isString := token.(string)
+		if !isString || !slices.Contains(allowedFields, key) {
+			return nil, fmt.Errorf("unknown or non-canonical %s field %q", object, key)
+		}
+		if _, exists := fields[key]; exists {
+			return nil, fmt.Errorf("duplicate %s field %q", object, key)
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		fields[key] = value
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, fmt.Errorf("%s has trailing input", object)
+	}
+	return fields, nil
 }
 
 func Read(path string) (*Request, error) {

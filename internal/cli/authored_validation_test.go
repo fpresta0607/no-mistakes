@@ -361,9 +361,26 @@ func TestValidationFamilyShowsMissingAnchorAttestation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{loss.Ref, loss.CandidateSHA, "prior_verification", loss.Reason} {
-		if !strings.Contains(output, want) {
-			t.Fatalf("status omits %q: %s", want, output)
-		}
+	var status struct {
+		AuthoredValidation struct {
+			AdmissionID   string `toon:"admission_id"`
+			PredecessorID string `toon:"predecessor_id"`
+			Attestations  []struct {
+				Ref               string `toon:"ref"`
+				CandidateSHA      string `toon:"candidate_sha"`
+				PriorVerification string `toon:"prior_verification"`
+				Reason            string `toon:"reason"`
+			} `toon:"missing_anchor_attestations"`
+		} `toon:"authored_validation"`
+	}
+	if err := toon.UnmarshalString(output, &status); err != nil {
+		t.Fatal(err)
+	}
+	validation := status.AuthoredValidation
+	if validation.AdmissionID != "child" || validation.PredecessorID != "failed" || len(validation.Attestations) != 1 {
+		t.Fatalf("status missing the attested validation record: %+v", validation)
+	}
+	if got := validation.Attestations[0]; got.Ref != loss.Ref || got.CandidateSHA != loss.CandidateSHA || got.PriorVerification != "unknown" || got.Reason != loss.Reason {
+		t.Fatalf("status attestation = %+v, want %+v", got, loss)
 	}
 }

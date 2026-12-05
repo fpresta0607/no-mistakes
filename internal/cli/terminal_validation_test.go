@@ -167,8 +167,18 @@ func TestTerminalPreflightRequiresEveryAdmissionCandidateAnchor(t *testing.T) {
 				command.SetOut(&output)
 				command.SetArgs([]string{"--predecessor", event.ChildID, "--inspect-missing-anchor", ref})
 				command.SetContext(context.Background())
-				if err := command.Execute(); err != nil || !strings.Contains(output.String(), "observed_missing_anchor") || !strings.Contains(output.String(), ref) {
+				if err := command.Execute(); err != nil {
 					t.Fatalf("missing-anchor inspection = %s, %v", output.String(), err)
+				}
+				var observed struct {
+					MissingAnchor string            `toon:"observed_missing_anchor"`
+					SourceAnchors map[string]string `toon:"source_anchors"`
+				}
+				if err := toon.Unmarshal(output.Bytes(), &observed); err != nil {
+					t.Fatal(err)
+				}
+				if _, exists := observed.SourceAnchors["gate/"+ref]; observed.MissingAnchor != ref || exists {
+					t.Fatalf("preflight did not report %s as missing: %+v", ref, observed)
 				}
 				after, err := database.ReadTerminalSnapshot(event.ChildID)
 				if err != nil || !reflect.DeepEqual(before, after) {

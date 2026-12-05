@@ -230,13 +230,17 @@ func TestAuthoredAdmissionOnABusyDaemonCompletesWhenEachStageFitsItsBudget(t *te
 	originalTimeout := authoredStageTimeout
 	authoredStageTimeout = 6 * time.Second
 	t.Cleanup(func() { authoredStageTimeout = originalTimeout })
-	busy := authoredStageTimeout / 2
+	busy := 4 * time.Second
 	hooks := filepath.Join(gate, "hooks")
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	slowCheckout := fmt.Sprintf("#!/bin/sh\nsleep %d\n", int(busy.Seconds()))
 	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(slowCheckout), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	slowAnchor := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = prepared ]; then\n  while read old new ref; do\n    case \"$ref\" in refs/no-mistakes/authored-candidate/*) sleep %d;; esac\n  done\nfi\n", int(busy.Seconds()))
+	if err := os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte(slowAnchor), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	branchLock := manager.branchMutex(request.Request.RepoID, request.Request.Branch)
@@ -1779,6 +1783,54 @@ func TestAuthoredAnchorFailureBeforeAcceptanceAllowsExactRetry(t *testing.T) {
 	}
 }
 
+func TestAuthoredPendingReplayCanRetryAfterCandidateAnchorLock(t *testing.T) {
+	review := &mockPassStep{name: types.StepReview}
+	manager, database, repo, params, gate := authoredAdmissionFixture(t, func() []pipeline.Step {
+		return []pipeline.Step{review}
+	})
+	snapshot, err := database.ReadTerminalSnapshot(params.Request.PredecessorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := params.Request.LaunchAssertion.Verify(params.Request.LaunchAssertion.TrustedSHA, params.Request.LaunchAssertion.Profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, _, err := database.AcceptValidationAdmission(context.Background(), db.ValidationAdmission{
+		Request: params.Request, Snapshot: *snapshot, AssertionProof: proof, Operator: "fixture",
+		WorktreeRoot: filepath.Dir(manager.paths.WorktreeDir(repo.ID, "pending")), Steps: []types.StepName{types.StepReview},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	lock := filepath.Join(gate, filepath.FromSlash(ref)+".lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := manager.validateAuthored(context.Background(), params, os.Getpid()); err == nil || !strings.Contains(err.Error(), ref) {
+		t.Fatalf("pending replay with locked candidate ref = %v", err)
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil || review.execCnt.Load() != 0 {
+		t.Fatalf("anchor refusal changed or ran the pending child: %v", err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	result, err := manager.validateAuthored(context.Background(), params, os.Getpid())
+	if err != nil || result == nil || !result.Started || result.Receipt.RunID != event.ChildID {
+		t.Fatalf("exact retry of the pending child = %+v, %v", result, err)
+	}
+	child := waitForRunTerminalState(t, database, event.ChildID)
+	if child.Status != types.RunCompleted || review.execCnt.Load() != 1 || gitOutput(t, gate, "rev-parse", ref) != params.Request.CandidateSHA {
+		t.Fatalf("retried child status = %s, review calls = %d", child.Status, review.execCnt.Load())
+	}
+}
+
 func TestConcurrentAuthoredAdmissionSharesOnePreanchoredChild(t *testing.T) {
 	var calls atomic.Int32
 	manager, database, repo, params, gate := authoredAdmissionFixture(t, func() []pipeline.Step {
@@ -1825,12 +1877,29 @@ func TestConcurrentAuthoredAdmissionSharesOnePreanchoredChild(t *testing.T) {
 	}
 }
 
+type authoredStageExecution struct {
+	runID string
+	stage types.StepName
+}
+
+type authoredRecordingStep struct {
+	name       types.StepName
+	executions *[]authoredStageExecution
+}
+
+func (step *authoredRecordingStep) Name() types.StepName { return step.name }
+
+func (step *authoredRecordingStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
+	*step.executions = append(*step.executions, authoredStageExecution{runID: sctx.Run.ID, stage: step.name})
+	return &pipeline.StepOutcome{}, nil
+}
+
 func TestTerminalValidationReattestsOnlyUnstartedMissingAdmissionAnchor(t *testing.T) {
-	var calls atomic.Int32
+	var executions []authoredStageExecution
 	manager, database, repo, params, gate := authoredAdmissionFixture(t, func() []pipeline.Step {
 		var result []pipeline.Step
 		for _, step := range steps.AllSteps() {
-			result = append(result, &authoredFixtureStep{name: step.Name(), calls: &calls})
+			result = append(result, &authoredRecordingStep{name: step.Name(), executions: &executions})
 		}
 		return result
 	})
@@ -1860,7 +1929,7 @@ func TestTerminalValidationReattestsOnlyUnstartedMissingAdmissionAnchor(t *testi
 		t.Fatal("strict inspection accepted a missing anchor")
 	}
 	loss := &authoredvalidation.MissingAnchorAttestation{Ref: ref, CandidateSHA: params.Request.CandidateSHA, PriorVerification: "unknown", Reason: "operator accepts the missing anchor and unknown prior verification"}
-	anchors, err := branchsync.TerminalValidationAnchorsWithAttestation(context.Background(), database, gate, repo.WorkingPath, child.ID, loss)
+	anchors, err := branchsync.TerminalValidationAnchorsWithAttestation(context.Background(), database, gate, repo.WorkingPath, child.ID, loss, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1878,8 +1947,13 @@ func TestTerminalValidationReattestsOnlyUnstartedMissingAdmissionAnchor(t *testi
 		t.Fatalf("reattested validation = %+v, %v", result, err)
 	}
 	successor := waitForRunTerminalState(t, database, result.Receipt.RunID)
-	if successor.Status != types.RunCompleted || calls.Load() != int32(len(steps.AllSteps())) {
-		t.Fatalf("successor status = %s, calls = %d", successor.Status, calls.Load())
+	manager.wg.Wait()
+	var expected []authoredStageExecution
+	for _, stage := range []types.StepName{"intent", "rebase", "review", "test", "document", "lint", "push", "pr", "ci"} {
+		expected = append(expected, authoredStageExecution{runID: successor.ID, stage: stage})
+	}
+	if successor.Status != types.RunCompleted || !reflect.DeepEqual(executions, expected) {
+		t.Fatalf("successor status = %s, stages = %v, want %v", successor.Status, executions, expected)
 	}
 	family, err := database.ValidationFamily(successor.ID)
 	if err != nil || family == nil || len(family.MissingAnchorAttestations) != 1 || family.MissingAnchorAttestations[0] != *loss {
@@ -1891,9 +1965,41 @@ func TestTerminalValidationReattestsOnlyUnstartedMissingAdmissionAnchor(t *testi
 	if _, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, successor.ID); err != nil {
 		t.Fatalf("loss receipt not carried forward: %v", err)
 	}
-	gitCmd(t, gate, "update-ref", ref, params.Request.CandidateSHA)
+	gateHead := gitOutput(t, gate, "rev-parse", "refs/heads/feature")
+	gitCmd(t, gate, "update-ref", ref, gateHead)
 	if _, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, successor.ID); err == nil {
-		t.Fatal("accepted a ref that reappeared after its loss was attested")
+		t.Fatal("accepted an attested ref restored to a different commit")
+	}
+	gitCmd(t, gate, "update-ref", "refs/no-mistakes/restore-target", params.Request.CandidateSHA)
+	gitCmd(t, gate, "symbolic-ref", ref, "refs/no-mistakes/restore-target")
+	if _, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, successor.ID); err == nil {
+		t.Fatal("accepted an attested ref restored as a symbolic ref to the candidate")
+	}
+	gitCmd(t, gate, "update-ref", "--no-deref", "-d", ref)
+	looseRef := filepath.Join(gate, filepath.FromSlash(ref))
+	if err := os.MkdirAll(filepath.Dir(looseRef), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(looseRef, []byte("corrupt ref\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, successor.ID); err == nil {
+		t.Fatal("accepted an unreadable attested ref as missing")
+	}
+	if err := os.Remove(looseRef); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, gate, "update-ref", ref, params.Request.CandidateSHA)
+	restored, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, successor.ID)
+	if err != nil || restored["gate/"+ref] != params.Request.CandidateSHA {
+		t.Fatalf("exact restored anchor = %v, %v", restored, err)
+	}
+	if _, err := branchsync.TerminalValidationAnchorsWithAttestation(context.Background(), database, gate, repo.WorkingPath, child.ID, loss, false); err == nil {
+		t.Fatal("accepted a new attestation for the restored anchor")
+	}
+	replay, err := manager.validateAuthored(context.Background(), params, os.Getpid())
+	if err != nil || replay == nil || replay.Started || replay.Receipt.RunID != successor.ID || replay.Family == nil || !reflect.DeepEqual(replay.Family.MissingAnchorAttestations, []authoredvalidation.MissingAnchorAttestation{*loss}) {
+		t.Fatalf("restoring the ref changed or invalidated the recorded admission: %+v, %v", replay, err)
 	}
 }
 
