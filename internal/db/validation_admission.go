@@ -198,7 +198,7 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 	if _, err := tx.Exec(`INSERT INTO validation_admissions (predecessor_id, id, child_id, request_digest, event_json) SELECT '', '', '', '', '' WHERE 0`); err != nil {
 		return nil, false, err
 	}
-	current, err := readTerminalSnapshot(tx, proposal.Request.PredecessorID)
+	current, err := readTerminalSnapshot(ctx, tx, proposal.Request.PredecessorID)
 	if err != nil || !reflect.DeepEqual(current, &proposal.Snapshot) {
 		return nil, false, fmt.Errorf("terminal predecessor history changed before authored admission")
 	}
@@ -209,7 +209,7 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 	if competing {
 		return nil, false, fmt.Errorf("a newer or active run owns this branch")
 	}
-	family, err := readValidationFamily(tx, current.Run.ID)
+	family, err := readValidationFamily(ctx, tx, current.Run.ID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -217,7 +217,7 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 		return nil, false, fmt.Errorf("authored descendants cannot renew repairs, change the frozen controller assertion or certify missing source")
 	}
 	if proposal.Request.TerminalGeneration == "" {
-		history, err := readValidationHistory(tx, current.Run.ID)
+		history, err := readValidationHistory(ctx, tx, current.Run.ID)
 		if err != nil {
 			return nil, false, err
 		}
@@ -284,7 +284,7 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 		return nil, false, err
 	}
 	proposal.ID, proposal.CreatedAt, proposal.ChildID = proposal.Request.Digest(), timestamp, childID
-	child, err := readTerminalSnapshot(tx, childID)
+	child, err := readTerminalSnapshot(ctx, tx, childID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -296,7 +296,7 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 	if _, err := tx.Exec(`INSERT INTO validation_admissions (id, predecessor_id, child_id, request_digest, event_json) VALUES (?, ?, ?, ?, ?)`, proposal.ID, current.Run.ID, childID, proposal.Request.Digest(), string(payload)); err != nil {
 		return nil, false, err
 	}
-	family, err = readValidationFamily(tx, childID)
+	family, err = readValidationFamily(ctx, tx, childID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -311,15 +311,47 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 
 // ValidatePendingAdmission permits replay only in the untouched acceptance window.
 func (d *DB) ValidatePendingAdmission(event *ValidationAdmission) error {
-	snapshot, err := d.ReadTerminalSnapshot(event.ChildID)
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return validatePendingAdmission(context.Background(), tx, event)
+}
+
+func validatePendingAdmission(ctx context.Context, tx *sql.Tx, event *ValidationAdmission) error {
+	snapshot, err := readTerminalSnapshot(ctx, tx, event.ChildID)
 	if err != nil {
 		return err
 	}
 	if !reflect.DeepEqual(snapshot.Run, event.InitialChild) || len(snapshot.Steps) != 0 || snapshot.Gates != event.Gates {
 		return fmt.Errorf("authored child progressed or was cancelled; it cannot be started again")
 	}
-	_, err = d.ValidationFamily(event.ChildID)
+	_, err = readValidationFamily(ctx, tx, event.ChildID)
 	return err
+}
+
+func (d *DB) ReadPendingValidationAdmission(ctx context.Context, runID string) (*ValidationAdmission, error) {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return readPendingValidationAdmission(ctx, tx, runID)
+}
+
+func readPendingValidationAdmission(ctx context.Context, tx *sql.Tx, runID string) (*ValidationAdmission, error) {
+	event, err := readValidationAdmission(tx.QueryRowContext(ctx, `SELECT `+validationAdmissionColumns+` FROM validation_admissions WHERE child_id = ?`, runID))
+	if err != nil {
+		return nil, err
+	}
+	if event == nil {
+		return nil, fmt.Errorf("no active run %s", runID)
+	}
+	if err := validatePendingAdmission(ctx, tx, event); err != nil {
+		return nil, err
+	}
+	return event, nil
 }
 
 const newestAuthoredChildQuery = ` FROM validation_admissions a JOIN runs r ON r.id = a.child_id WHERE r.repo_id = ? AND r.branch = ? ORDER BY r.id DESC LIMIT 1`
@@ -400,28 +432,26 @@ func (d *DB) PendingValidationAdmissions() ([]*ValidationAdmission, error) {
 	return events, nil
 }
 
-func (d *DB) CancelPendingValidationAdmission(ctx context.Context, runID string) error {
-	return d.endPendingValidationAdmission(ctx, runID, types.RunCancelled, types.RunCancelReasonAbortedByUser)
+func (d *DB) CancelPendingValidationAdmission(ctx context.Context, runID string, beforeCommit func() error) error {
+	return d.endPendingValidationAdmission(ctx, runID, types.RunCancelled, types.RunCancelReasonAbortedByUser, beforeCommit)
 }
 
 // FailPendingValidationAdmission ends an untouched pending acceptance whose
 // setup failed before it was scheduled, so it never stays pending (#250).
 func (d *DB) FailPendingValidationAdmission(runID, reason string) error {
-	return d.endPendingValidationAdmission(context.Background(), runID, types.RunFailed, reason)
+	return d.endPendingValidationAdmission(context.Background(), runID, types.RunFailed, reason, nil)
 }
 
-func (d *DB) endPendingValidationAdmission(ctx context.Context, runID string, status types.RunStatus, reason string) error {
-	event, err := d.GetValidationPredecessor(runID)
+func (d *DB) endPendingValidationAdmission(ctx context.Context, runID string, status types.RunStatus, reason string, beforeCommit func() error) error {
+	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if event == nil {
-		return fmt.Errorf("no active run %s", runID)
-	}
-	if err := d.ValidatePendingAdmission(event); err != nil {
+	defer tx.Rollback()
+	if _, err := readPendingValidationAdmission(ctx, tx, runID); err != nil {
 		return err
 	}
-	result, err := d.sql.ExecContext(ctx, `UPDATE runs SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'pending' AND NOT EXISTS(SELECT 1 FROM step_results WHERE run_id = runs.id)`, status, reason, now(), runID)
+	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'pending' AND NOT EXISTS(SELECT 1 FROM step_results WHERE run_id = runs.id)`, status, reason, now(), runID)
 	if err != nil {
 		return err
 	}
@@ -432,5 +462,10 @@ func (d *DB) endPendingValidationAdmission(ctx context.Context, runID string, st
 	if count != 1 {
 		return fmt.Errorf("pending authored admission changed before it could be marked %s", status)
 	}
-	return nil
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

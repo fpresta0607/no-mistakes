@@ -1022,10 +1022,39 @@ func TestAuthoredPendingCancellationRefusesAnIncompleteGateInsideACheckout(t *te
 	}
 }
 
-func TestAuthoredPendingCancellationHonorsTheIPCDeadlineDuringAnchorWrite(t *testing.T) {
-	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t)
+func TestAuthoredPendingCancellationRefusesARedirectedCommonDirectory(t *testing.T) {
+	manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t)
+	backup := filepath.Join(t.TempDir(), "backup.git")
+	gitCmd(t, "", "init", "--bare", backup)
+	gitCmd(t, backup, "fetch", "--no-tags", "--no-write-fetch-head", repo.WorkingPath, event.Request.CandidateSHA)
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+
+	t.Run("redirected", func(t *testing.T) {
+		t.Setenv("GIT_COMMON_DIR", backup)
+		if err := manager.HandleCancel(t.Context(), event.ChildID); err == nil || !strings.Contains(err.Error(), "common directory differs") {
+			t.Fatalf("cancel with a foreign Git common directory = %v", err)
+		}
+	})
+	for _, directory := range []string{backup, gate} {
+		if _, exists, err := git.DirectRefTarget(t.Context(), directory, ref); err != nil || exists {
+			t.Fatalf("ref changed in %s: exists=%v, err=%v", directory, exists, err)
+		}
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("redirected request changed the pending child: %v", err)
+	}
+	if err := manager.HandleCancel(t.Context(), event.ChildID); err != nil {
+		t.Fatalf("retry with the registered common directory: %v", err)
+	}
+	if head, exists, err := git.DirectRefTarget(t.Context(), gate, ref); err != nil || !exists || head != event.Request.CandidateSHA {
+		t.Fatalf("registered gate anchor = %q, exists=%v, err=%v", head, exists, err)
+	}
+}
+
+func blockPendingCancellationAnchor(t *testing.T, event *db.ValidationAdmission, gate string) (entered, blocked string) {
+	t.Helper()
 	markers := t.TempDir()
-	entered, blocked := filepath.Join(markers, "entered"), filepath.Join(markers, "blocked")
+	entered, blocked = filepath.Join(markers, "entered"), filepath.Join(markers, "blocked")
 	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1038,6 +1067,12 @@ func TestAuthoredPendingCancellationHonorsTheIPCDeadlineDuringAnchorWrite(t *tes
 	if err := os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return entered, blocked
+}
+
+func TestAuthoredPendingCancellationHonorsTheIPCDeadlineDuringAnchorWrite(t *testing.T) {
+	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t)
+	entered, blocked := blockPendingCancellationAnchor(t, event, gate)
 	server := ipc.NewServer()
 	registerHandlers(server, manager, database, func() {})
 	client, err := ipc.Dial(serveTestIPC(t, server))
@@ -1068,6 +1103,68 @@ func TestAuthoredPendingCancellationHonorsTheIPCDeadlineDuringAnchorWrite(t *tes
 	defer branchLock.Unlock()
 	if err := database.ValidatePendingAdmission(event); err != nil {
 		t.Fatalf("the expired cancellation changed the pending child: %v", err)
+	}
+}
+
+func TestAuthoredPendingCancellationLeavesTheChildPendingAfterClientDisconnect(t *testing.T) {
+	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t)
+	entered, blocked := blockPendingCancellationAnchor(t, event, gate)
+	server := ipc.NewServer()
+	requestContext := make(chan context.Context, 1)
+	serverResult := make(chan error, 1)
+	server.Handle(ipc.MethodCancelRun, func(ctx context.Context, _ json.RawMessage) (interface{}, error) {
+		requestContext <- ctx
+		err := manager.HandleCancel(ctx, event.ChildID)
+		serverResult <- err
+		return nil, err
+	})
+	client, err := ipc.Dial(serveTestIPC(t, server))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	defer os.Remove(blocked)
+	clientResult := make(chan error, 1)
+	go func() {
+		clientResult <- client.CallWithTimeout(ipc.MethodCancelRun, ipc.CancelRunParams{RunID: event.ChildID}, nil, time.Minute)
+	}()
+	select {
+	case ctx := <-requestContext:
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(entered); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("cancel did not enter the candidate anchor write")
+			}
+		}
+		if err := client.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); !ipc.ClientGone(ctx); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the server did not observe the closed connection")
+			}
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancel request did not reach the server")
+	}
+	if err := <-clientResult; err == nil {
+		t.Fatal("the caller received success after closing its connection")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-serverResult:
+		if err == nil || !strings.Contains(err.Error(), "client disconnected") {
+			t.Fatalf("server cancellation after disconnect = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not finish cancellation after releasing the anchor write")
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("the disconnected cancellation changed the pending child: %v", err)
 	}
 }
 

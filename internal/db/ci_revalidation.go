@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -186,7 +187,7 @@ func (d *DB) ReadCIRepairSnapshot(runID string) (*CIRepairAdoption, error) {
 
 func readCIRepairSnapshot(tx *sql.Tx, runID string) (*CIRepairAdoption, error) {
 	var snapshot CIRepairAdoption
-	if err := scanRun(tx.QueryRow(`SELECT `+runColumnsFrom(tx)+` FROM runs WHERE id = ?`, runID), &snapshot.ExpectedRun); err != nil {
+	if err := scanRun(tx.QueryRow(`SELECT `+runColumnsFrom(context.Background(), tx)+` FROM runs WHERE id = ?`, runID), &snapshot.ExpectedRun); err != nil {
 		return nil, err
 	}
 	repo := &snapshot.ExpectedRepo

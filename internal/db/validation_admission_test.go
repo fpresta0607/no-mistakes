@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 	"github.com/kunchenguid/no-mistakes/internal/authoredvalidation"
@@ -74,6 +76,70 @@ func admissionFixture(t *testing.T, profiles ...*agentcfg.PiProfile) (*DB, Valid
 		CallerDir: repository.WorkingPath, CandidateSHA: strings.Repeat("d", 40), CandidateTree: strings.Repeat("e", 40), LaunchNonce: "original-nonce", ValidationGeneration: "frozen-generation", IntentDigest: digest,
 		ControllerPolicy: authoredvalidation.ControllerPolicy{SHA256: strings.Repeat("f", 64), Class: "ordinary", ReviewCycles: 2}, LaunchAssertion: assertion, HistoricalSourceCompleteness: "unknown", Reason: "Validate a complete declared authored candidate"}
 	return database, ValidationAdmission{Request: request, Snapshot: *snapshot, AssertionProof: proof, Gates: "[]", WorktreeRoot: filepath.Join(t.TempDir(), "worktrees"), Operator: "authenticated-fixture"}
+}
+
+func TestPendingValidationCancellationDeadlineBoundsConnectionWaits(t *testing.T) {
+	database, proposal := admissionFixture(t)
+	event, _, err := database.AcceptValidationAdmission(t.Context(), proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection, err := database.sql.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+
+	for name, operation := range map[string]func(context.Context) error{
+		"run lookup": func(ctx context.Context) error {
+			_, err := database.GetRunContext(ctx, event.ChildID)
+			return err
+		},
+		"preflight": func(ctx context.Context) error {
+			_, err := database.ReadPendingValidationAdmission(ctx, event.ChildID)
+			return err
+		},
+		"terminal recheck": func(ctx context.Context) error {
+			return database.CancelPendingValidationAdmission(ctx, event.ChildID, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- operation(ctx) }()
+			select {
+			case err := <-result:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("operation while the sole connection was held = %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("operation did not stop waiting at the deadline")
+			}
+		})
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("expired operations changed the pending child: %v", err)
+	}
+}
+
+func TestPendingValidationCancellationRollsBackWhenTheCommitIsRefused(t *testing.T) {
+	database, proposal := admissionFixture(t)
+	event, _, err := database.AcceptValidationAdmission(t.Context(), proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := errors.New("cancel requester disconnected")
+	err = database.CancelPendingValidationAdmission(t.Context(), event.ChildID, func() error { return refusal })
+	if !errors.Is(err, refusal) {
+		t.Fatalf("cancellation = %v, want %v", err, refusal)
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("refusing the commit changed the pending child: %v", err)
+	}
 }
 
 func TestValidationAdmissionPreservesThePredecessorAndStartsWithNoCertification(t *testing.T) {

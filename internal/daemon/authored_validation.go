@@ -525,14 +525,8 @@ func preserveAuthoredCandidateAnchor(ctx context.Context, gateDir, admissionID, 
 }
 
 func (m *RunManager) cancelPendingAuthoredChild(ctx context.Context, run *db.Run) error {
-	event, err := m.db.GetValidationPredecessor(run.ID)
+	event, err := m.db.ReadPendingValidationAdmission(ctx, run.ID)
 	if err != nil {
-		return err
-	}
-	if event == nil {
-		return fmt.Errorf("no active run %s", run.ID)
-	}
-	if err := m.db.ValidatePendingAdmission(event); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, authoredStageTimeout)
@@ -543,7 +537,12 @@ func (m *RunManager) cancelPendingAuthoredChild(ctx context.Context, run *db.Run
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return m.db.CancelPendingValidationAdmission(ctx, run.ID)
+	return m.db.CancelPendingValidationAdmission(ctx, run.ID, func() error {
+		if ipc.ClientGone(ctx) {
+			return fmt.Errorf("client disconnected before pending authored cancellation committed")
+		}
+		return nil
+	})
 }
 
 // failUnstartedAuthoredChild records setupErr on an accepted child that was

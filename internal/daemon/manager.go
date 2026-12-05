@@ -3094,7 +3094,9 @@ func (m *RunManager) Shutdown() {
 // A queued run is removed and recorded cancelled without starting or resuming
 // its executor.
 func (m *RunManager) HandleCancel(ctx context.Context, runID string) error {
-	run, err := m.db.GetRun(runID)
+	ctx, cancelRequest := admissionContext(ctx)
+	defer cancelRequest()
+	run, err := m.db.GetRunContext(ctx, runID)
 	if err != nil {
 		return err
 	}
@@ -3119,8 +3121,6 @@ func (m *RunManager) HandleCancel(ctx context.Context, runID string) error {
 		return nil
 	}
 
-	ctx, cancelRequest := admissionContext(ctx)
-	defer cancelRequest()
 	_, err = m.withBranchLockContext(ctx, run.RepoID, run.Branch, func() (string, error) {
 		if err := lockContext(ctx, &m.mu); err != nil {
 			return "", err
@@ -3139,7 +3139,7 @@ func (m *RunManager) HandleCancel(ctx context.Context, runID string) error {
 			cancel(fmt.Errorf(types.RunCancelReasonAbortedByUser))
 			return "", nil
 		}
-		run, err := m.db.GetRun(runID)
+		run, err := m.db.GetRunContext(ctx, runID)
 		if err != nil {
 			m.mu.Unlock()
 			return "", err

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -59,7 +60,7 @@ func (d *DB) ReadCIHandbackValidation(runID string) (*CIHandbackValidation, erro
 }
 
 func readCIHandbackValidation(tx *sql.Tx, runID string) (*CIHandbackValidation, error) {
-	snapshot, err := readTerminalSnapshot(tx, runID)
+	snapshot, err := readTerminalSnapshot(context.Background(), tx, runID)
 	if err != nil {
 		return nil, err
 	}

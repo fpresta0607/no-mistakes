@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -148,15 +149,15 @@ type Run struct {
 const runColumns = `id, repo_id, branch, head_sha, base_sha, worktree_dir, submitted_head_sha, no_mistakes_version, no_mistakes_build_sha, review_approved_head_sha, status, pr_url, pr_state, pr_state_observed_at, ci_ready_at, COALESCE(ci_ready_no_ci, 0), ci_released_at, last_pushed_sha, push_target_kind, push_target_fingerprint, push_ref, last_pushed_at, push_generation, COALESCE(push_active, 0), terminal_head_verified_at, custody_returned_at, error, awaiting_agent_since, COALESCE(parked_ms, 0), intent, intent_source, intent_session_id, intent_score, %s, launch_nonce, launch_validation_generation, launch_intent_digest, launch_receipt_claimed_at, launch_assertion, launch_assertion_proof, pr_base_branch, COALESCE(omit_intent, 0), pi_profile, COALESCE(quota_routing, ''), verification_plan, closing_issue_refs, closing_issue_refs_locked_at, pr_title, pr_body, %s, %s, %s, created_at, updated_at, terminal_source_state`
 
 func (d *DB) runColumns() string {
-	return runColumnsFrom(d.sql)
+	return runColumnsFrom(context.Background(), d.sql)
 }
 
 // runColumnsFrom resolves runColumns against what the schema has. Code inside
 // a transaction passes it: the pool holds one connection, so asking through
 // d.sql there would wait on that transaction forever.
-func runColumnsFrom(q columnQuerier) string {
+func runColumnsFrom(ctx context.Context, q columnQuerier) string {
 	intentCheck := "NULL"
-	if hasColumn(q, "runs", "intent_check_json") {
+	if hasColumn(ctx, q, "runs", "intent_check_json") {
 		intentCheck = "intent_check_json"
 	}
 	// Selected only when the schema has it. OpenReadOnly does not migrate, and
@@ -164,15 +165,15 @@ func runColumnsFrom(q columnQuerier) string {
 	// command that would apply the migration. NULL is the pre-column case:
 	// those runs keep the local_root resolution and are not moved.
 	evidenceDir := "NULL"
-	if hasColumn(q, "runs", "evidence_dir") {
+	if hasColumn(ctx, q, "runs", "evidence_dir") {
 		evidenceDir = "evidence_dir"
 	}
 	testOutputDirs := "NULL"
-	if hasColumn(q, "runs", "test_output_dirs") {
+	if hasColumn(ctx, q, "runs", "test_output_dirs") {
 		testOutputDirs = "test_output_dirs"
 	}
 	agentEnv := "NULL"
-	if hasColumn(q, "runs", "agent_env") {
+	if hasColumn(ctx, q, "runs", "agent_env") {
 		agentEnv = "agent_env"
 	}
 	return fmt.Sprintf(runColumns, intentCheck, evidenceDir, testOutputDirs, agentEnv)
@@ -454,15 +455,15 @@ func (d *DB) ActiveRunWorktrees() ([]RunWorktree, error) {
 // schema rather than assuming this binary's migrations have been applied, which
 // is what lets a read-only caller work against an older database.
 func (d *DB) hasColumn(table, column string) bool {
-	return hasColumn(d.sql, table, column)
+	return hasColumn(context.Background(), d.sql, table, column)
 }
 
 type columnQuerier interface {
-	Query(query string, args ...any) (*sql.Rows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func hasColumn(q columnQuerier, table, column string) bool {
-	rows, err := q.Query(`SELECT 1 FROM pragma_table_info(?) WHERE name = ?`, table, column)
+func hasColumn(ctx context.Context, q columnQuerier, table, column string) bool {
+	rows, err := q.QueryContext(ctx, `SELECT 1 FROM pragma_table_info(?) WHERE name = ?`, table, column)
 	if err != nil {
 		return false
 	}
@@ -535,8 +536,12 @@ func (d *DB) runWorktreesOutside(prefix, statusClause string) ([]RunWorktree, er
 
 // GetRun returns a run by ID.
 func (d *DB) GetRun(id string) (*Run, error) {
+	return d.GetRunContext(context.Background(), id)
+}
+
+func (d *DB) GetRunContext(ctx context.Context, id string) (*Run, error) {
 	r := &Run{}
-	err := scanRun(d.sql.QueryRow(`SELECT `+d.runColumns()+` FROM runs WHERE id = ?`, id), r)
+	err := scanRun(d.sql.QueryRowContext(ctx, `SELECT `+runColumnsFrom(ctx, d.sql)+` FROM runs WHERE id = ?`, id), r)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
