@@ -3093,7 +3093,7 @@ func (m *RunManager) Shutdown() {
 // HandleCancel stops an active run and propagates cancellation to the executor.
 // A queued run is removed and recorded cancelled without starting or resuming
 // its executor.
-func (m *RunManager) HandleCancel(runID string) error {
+func (m *RunManager) HandleCancel(ctx context.Context, runID string) error {
 	run, err := m.db.GetRun(runID)
 	if err != nil {
 		return err
@@ -3119,8 +3119,16 @@ func (m *RunManager) HandleCancel(runID string) error {
 		return nil
 	}
 
-	_, err = m.withBranchLock(run.RepoID, run.Branch, func() (string, error) {
-		m.mu.Lock()
+	ctx, cancelRequest := admissionContext(ctx)
+	defer cancelRequest()
+	_, err = m.withBranchLockContext(ctx, run.RepoID, run.Branch, func() (string, error) {
+		if err := lockContext(ctx, &m.mu); err != nil {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
+			m.mu.Unlock()
+			return "", err
+		}
 		if qe, ok := m.extractQueuedLocked(runID); ok {
 			m.mu.Unlock()
 			m.cancelQueuedRun(qe, types.RunCancelReasonAbortedByUser)
@@ -3146,7 +3154,7 @@ func (m *RunManager) HandleCancel(runID string) error {
 		}
 		if run.Status == types.RunPending {
 			m.mu.Unlock()
-			err = m.cancelPendingAuthoredChild(run)
+			err = m.cancelPendingAuthoredChild(ctx, run)
 		} else {
 			err = m.db.CancelReleasedCIHandback(runID)
 			m.mu.Unlock()

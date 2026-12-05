@@ -335,7 +335,7 @@ func TestMaxConcurrentRuns_ConcurrentSubmissionsPreserveAdmissionOrder(t *testin
 			case <-time.After(10 * time.Second):
 				t.Fatal("first queued submission never reached setup barrier")
 			}
-			if err := m.HandleCancel(""); err == nil {
+			if err := m.HandleCancel(t.Context(), ""); err == nil {
 				t.Fatal("empty run ID cancelled an unfinished submission")
 			}
 			second, err := submit("feature/second")
@@ -347,7 +347,7 @@ func TestMaxConcurrentRuns_ConcurrentSubmissionsPreserveAdmissionOrder(t *testin
 				t.Fatal(err)
 			}
 			if freeDuringSetup {
-				if err := m.HandleCancel(held); err != nil {
+				if err := m.HandleCancel(t.Context(), held); err != nil {
 					t.Fatal(err)
 				}
 				waitForRunTerminalStatus(t, d, held)
@@ -372,14 +372,14 @@ func TestMaxConcurrentRuns_ConcurrentSubmissionsPreserveAdmissionOrder(t *testin
 				if got := runStatus(t, d, first.id); got != types.RunPending {
 					t.Fatalf("first waiting run status = %s, want pending", got)
 				}
-				if err := m.HandleCancel(held); err != nil {
+				if err := m.HandleCancel(t.Context(), held); err != nil {
 					t.Fatal(err)
 				}
 			}
 			for i, id := range []string{first.id, second, third} {
 				expectQueuedBranch(t, started, []string{"feature/first", "feature/second", "feature/third"}[i])
 				expectNoQueuedBranch(t, started)
-				if err := m.HandleCancel(id); err != nil {
+				if err := m.HandleCancel(t.Context(), id); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -506,7 +506,7 @@ func TestMaxConcurrentRuns_QueuedCancellationPublishesTerminalEvent(t *testing.T
 			wantCause := types.RunCancelReasonAbortedByUser
 			switch action {
 			case "cancel":
-				if err := m.HandleCancel(queued); err != nil {
+				if err := m.HandleCancel(t.Context(), queued); err != nil {
 					t.Fatal(err)
 				}
 			case "supersede":
@@ -621,11 +621,11 @@ func TestMaxConcurrentRuns_RecoveredParkedRunsWaitWithoutASlot(t *testing.T) {
 	expectQueuedBranch(t, started, "feature/first")
 	approve(ids[1])
 	expectNoQueuedBranch(t, started)
-	if err := m.HandleCancel(ids[0]); err != nil {
+	if err := m.HandleCancel(t.Context(), ids[0]); err != nil {
 		t.Fatal(err)
 	}
 	expectQueuedBranch(t, started, "feature/second")
-	if err := m.HandleCancel(ids[1]); err != nil {
+	if err := m.HandleCancel(t.Context(), ids[1]); err != nil {
 		t.Fatal(err)
 	}
 	waitForRunTerminalStatus(t, d, ids[1])
@@ -731,7 +731,7 @@ func TestMaxConcurrentRuns_CancelRecoveredRunPreservesUnpublishedHead(t *testing
 				if action == "conflicting_anchor" {
 					gitCmd(t, gateDir, "update-ref", custody.RecoveryRef(run.ID), submitted)
 				}
-				if err := m.HandleCancel(run.ID); err != nil {
+				if err := m.HandleCancel(t.Context(), run.ID); err != nil {
 					t.Fatal(err)
 				}
 			}

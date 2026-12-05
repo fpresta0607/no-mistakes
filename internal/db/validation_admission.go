@@ -400,17 +400,17 @@ func (d *DB) PendingValidationAdmissions() ([]*ValidationAdmission, error) {
 	return events, nil
 }
 
-func (d *DB) CancelPendingValidationAdmission(runID string) error {
-	return d.endPendingValidationAdmission(runID, types.RunCancelled, types.RunCancelReasonAbortedByUser)
+func (d *DB) CancelPendingValidationAdmission(ctx context.Context, runID string) error {
+	return d.endPendingValidationAdmission(ctx, runID, types.RunCancelled, types.RunCancelReasonAbortedByUser)
 }
 
 // FailPendingValidationAdmission ends an untouched pending acceptance whose
 // setup failed before it was scheduled, so it never stays pending (#250).
 func (d *DB) FailPendingValidationAdmission(runID, reason string) error {
-	return d.endPendingValidationAdmission(runID, types.RunFailed, reason)
+	return d.endPendingValidationAdmission(context.Background(), runID, types.RunFailed, reason)
 }
 
-func (d *DB) endPendingValidationAdmission(runID string, status types.RunStatus, reason string) error {
+func (d *DB) endPendingValidationAdmission(ctx context.Context, runID string, status types.RunStatus, reason string) error {
 	event, err := d.GetValidationPredecessor(runID)
 	if err != nil {
 		return err
@@ -421,7 +421,7 @@ func (d *DB) endPendingValidationAdmission(runID string, status types.RunStatus,
 	if err := d.ValidatePendingAdmission(event); err != nil {
 		return err
 	}
-	result, err := d.sql.Exec(`UPDATE runs SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'pending' AND NOT EXISTS(SELECT 1 FROM step_results WHERE run_id = runs.id)`, status, reason, now(), runID)
+	result, err := d.sql.ExecContext(ctx, `UPDATE runs SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'pending' AND NOT EXISTS(SELECT 1 FROM step_results WHERE run_id = runs.id)`, status, reason, now(), runID)
 	if err != nil {
 		return err
 	}

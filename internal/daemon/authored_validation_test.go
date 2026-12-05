@@ -28,6 +28,7 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/launchassert"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/realpath"
@@ -911,7 +912,7 @@ func TestAuthoredPendingAdmissionStaysIdleAcrossStartupAndCanBeCancelled(t *test
 	if err := os.WriteFile(lockFile, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.HandleCancel(child.ID); err == nil || !strings.Contains(err.Error(), ref) {
+	if err := manager.HandleCancel(t.Context(), child.ID); err == nil || !strings.Contains(err.Error(), ref) {
 		t.Fatalf("cancel with a locked missing candidate anchor = %v", err)
 	}
 	if err := database.ValidatePendingAdmission(event); err != nil {
@@ -928,7 +929,7 @@ func TestAuthoredPendingAdmissionStaysIdleAcrossStartupAndCanBeCancelled(t *test
 	eventContext, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	subscription.Next(eventContext)
-	if err := manager.HandleCancel(child.ID); err != nil {
+	if err := manager.HandleCancel(t.Context(), child.ID); err != nil {
 		t.Fatalf("cancel pending authored acceptance: %v", err)
 	}
 	if head, exists, err := git.DirectRefTarget(t.Context(), gate, ref); err != nil || !exists || head != request.Request.CandidateSHA {
@@ -963,6 +964,110 @@ func TestAuthoredPendingAdmissionStaysIdleAcrossStartupAndCanBeCancelled(t *test
 	}
 	if run := waitForRunTerminalState(t, database, successor.Receipt.RunID); run.Status != types.RunCompleted || run.HeadSHA != request.Request.CandidateSHA || calls.Load() != 1 {
 		t.Fatalf("terminal successor = %s at %s, review calls=%d", run.Status, run.HeadSHA, calls.Load())
+	}
+}
+
+func pendingAuthoredCancellationFixture(t *testing.T) (*RunManager, *db.DB, *db.Repo, *db.ValidationAdmission, string) {
+	t.Helper()
+	manager, database, repo, params, gate := authoredAdmissionFixture(t, nil)
+	gitCmd(t, gate, "fetch", "--no-tags", "--no-write-fetch-head", repo.WorkingPath, params.Request.CandidateSHA)
+	snapshot, err := database.ReadTerminalSnapshot(params.Request.PredecessorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := params.Request.LaunchAssertion
+	proof, err := selection.Verify(selection.TrustedSHA, selection.Profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, _, err := database.AcceptValidationAdmission(t.Context(), db.ValidationAdmission{
+		Request: params.Request, Snapshot: *snapshot, AssertionProof: proof,
+		WorktreeRoot: filepath.Dir(manager.paths.WorktreeDir(repo.ID, "pending")), Operator: "fixture",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manager, database, repo, event, gate
+}
+
+func TestAuthoredPendingCancellationRefusesAnIncompleteGateInsideACheckout(t *testing.T) {
+	manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t)
+	gatePaths := manager.paths
+	manager.paths = paths.WithRoot(filepath.Join(repo.WorkingPath, "nested-nm-home"))
+	if err := os.MkdirAll(manager.paths.RepoDir(repo.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+
+	if err := manager.HandleCancel(t.Context(), event.ChildID); err == nil {
+		t.Fatal("cancelled the pending child without a usable gate")
+	}
+	if _, exists, err := git.DirectRefTarget(t.Context(), repo.WorkingPath, ref); err != nil || exists {
+		t.Fatalf("the enclosing checkout's candidate ref changed: exists=%v, err=%v", exists, err)
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("the refused cancellation changed the pending child: %v", err)
+	}
+
+	manager.paths = gatePaths
+	if err := manager.HandleCancel(t.Context(), event.ChildID); err != nil {
+		t.Fatalf("cancellation with the managed bare gate: %v", err)
+	}
+	child, err := database.GetRun(event.ChildID)
+	if err != nil || child == nil || child.Status != types.RunCancelled {
+		t.Fatalf("child after retrying cancellation = %+v, %v", child, err)
+	}
+	if head, exists, err := git.DirectRefTarget(t.Context(), gate, ref); err != nil || !exists || head != event.Request.CandidateSHA {
+		t.Fatalf("managed gate candidate anchor = %q, exists=%v, err=%v", head, exists, err)
+	}
+}
+
+func TestAuthoredPendingCancellationHonorsTheIPCDeadlineDuringAnchorWrite(t *testing.T) {
+	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t)
+	markers := t.TempDir()
+	entered, blocked := filepath.Join(markers, "entered"), filepath.Join(markers, "blocked")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(gate, "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	script := "#!/bin/sh\nif [ \"$1\" = prepared ]; then\n  while read old new ref; do\n    if [ \"$ref\" = " + shellQuoteForTest(ref) + " ]; then\n      : > " + shellQuoteForTest(filepath.ToSlash(entered)) + "\n      while [ -e " + shellQuoteForTest(filepath.ToSlash(blocked)) + " ]; do sleep 0.05; done\n    fi\n  done\nfi\n"
+	if err := os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	server := ipc.NewServer()
+	registerHandlers(server, manager, database, func() {})
+	client, err := ipc.Dial(serveTestIPC(t, server))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	defer os.Remove(blocked)
+
+	err = client.CallWithTimeout(ipc.MethodCancelRun, ipc.CancelRunParams{RunID: event.ChildID}, nil, 12*time.Second)
+
+	if _, err := os.Stat(entered); err != nil {
+		t.Fatalf("deadline did not interrupt the candidate anchor write: %v", err)
+	}
+	var refusal *ipc.RPCError
+	if !errors.As(err, &refusal) || !strings.Contains(refusal.Error(), "context deadline exceeded") {
+		t.Fatalf("cancel RPC = %v, want a deadline refusal from the daemon", err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	waitContext, stopWaiting := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopWaiting()
+	branchLock := manager.branchMutex(event.Request.RepoID, event.Request.Branch)
+	if err := lockContext(waitContext, branchLock); err != nil {
+		t.Fatalf("expired cancellation kept the branch locked: %v", err)
+	}
+	defer branchLock.Unlock()
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("the expired cancellation changed the pending child: %v", err)
 	}
 }
 
@@ -1063,7 +1168,7 @@ func TestAuthoredAdmissionContinuesAnUnpublishedTerminalChild(t *testing.T) {
 			gitCmd(t, gate, "fetch", "--no-tags", "--no-write-fetch-head", repo.WorkingPath, request.Request.CandidateSHA)
 			gitCmd(t, gate, "update-ref", "refs/no-mistakes/authored-candidate/"+event.ID, request.Request.CandidateSHA)
 			if status == types.RunCancelled {
-				err = manager.HandleCancel(event.ChildID)
+				err = manager.HandleCancel(t.Context(), event.ChildID)
 			} else {
 				err = database.UpdateRunStatus(event.ChildID, status)
 			}

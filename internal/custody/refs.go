@@ -23,16 +23,24 @@ func PreserveRecoveryHead(ctx context.Context, dir, runID, head string) error {
 }
 
 func PreserveRecoveryAnchor(ctx context.Context, dir, ref, head string) error {
-	if symbolic, err := git.Run(ctx, dir, "symbolic-ref", "-q", ref); err == nil {
+	return preserveRecoveryAnchor(ctx, git.Run, dir, ref, head)
+}
+
+func PreserveBareRecoveryAnchor(ctx context.Context, dir, ref, head string) error {
+	return preserveRecoveryAnchor(ctx, git.RunBare, dir, ref, head)
+}
+
+func preserveRecoveryAnchor(ctx context.Context, run func(context.Context, string, ...string) (string, error), dir, ref, head string) error {
+	if symbolic, err := run(ctx, dir, "symbolic-ref", "-q", ref); err == nil {
 		return fmt.Errorf("recovery anchor %s is symbolic to %s instead of the verified commit %s", ref, symbolic, head)
 	}
-	if _, err := git.Run(ctx, dir, "update-ref", "--no-deref", ref, head, strings.Repeat("0", len(head))); err == nil {
+	if _, err := run(ctx, dir, "update-ref", "--no-deref", ref, head, strings.Repeat("0", len(head))); err == nil {
 		return nil
 	}
-	if symbolic, err := git.Run(ctx, dir, "symbolic-ref", "-q", ref); err == nil {
+	if symbolic, err := run(ctx, dir, "symbolic-ref", "-q", ref); err == nil {
 		return fmt.Errorf("recovery anchor %s is symbolic to %s instead of the verified commit %s", ref, symbolic, head)
 	}
-	existing, err := git.Run(ctx, dir, "rev-parse", "--verify", ref+"^{commit}")
+	existing, err := run(ctx, dir, "rev-parse", "--verify", ref+"^{commit}")
 	if err != nil {
 		return fmt.Errorf("recovery anchor %s exists but is not the verified commit %s: %w", ref, head, err)
 	}

@@ -501,17 +501,20 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 
 func preserveAuthoredCandidateAnchor(ctx context.Context, gateDir, admissionID, candidateSHA string) error {
 	ref := "refs/no-mistakes/authored-candidate/" + admissionID
-	commit, err := git.ResolveRef(ctx, gateDir, candidateSHA)
+	if err := git.ValidateBareRepository(ctx, gateDir); err != nil {
+		return fmt.Errorf("validate gate for candidate anchor %s: %w", ref, err)
+	}
+	commit, err := git.RunBare(ctx, gateDir, "rev-parse", "--verify", candidateSHA+"^{commit}")
 	if err != nil {
 		return fmt.Errorf("verify candidate commit for anchor %s: %w", ref, err)
 	}
 	if commit != candidateSHA {
 		return fmt.Errorf("candidate for anchor %s is not the exact commit %s", ref, candidateSHA)
 	}
-	if err := custody.PreserveRecoveryAnchor(ctx, gateDir, ref, candidateSHA); err != nil {
+	if err := custody.PreserveBareRecoveryAnchor(ctx, gateDir, ref, candidateSHA); err != nil {
 		return err
 	}
-	head, exists, err := git.DirectRefTarget(ctx, gateDir, ref)
+	head, exists, err := git.DirectBareRefTarget(ctx, gateDir, ref)
 	if err != nil {
 		return fmt.Errorf("read candidate anchor %s: %w", ref, err)
 	}
@@ -521,7 +524,7 @@ func preserveAuthoredCandidateAnchor(ctx context.Context, gateDir, admissionID, 
 	return nil
 }
 
-func (m *RunManager) cancelPendingAuthoredChild(run *db.Run) error {
+func (m *RunManager) cancelPendingAuthoredChild(ctx context.Context, run *db.Run) error {
 	event, err := m.db.GetValidationPredecessor(run.ID)
 	if err != nil {
 		return err
@@ -532,12 +535,15 @@ func (m *RunManager) cancelPendingAuthoredChild(run *db.Run) error {
 	if err := m.db.ValidatePendingAdmission(event); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), authoredStageTimeout)
+	ctx, cancel := context.WithTimeout(ctx, authoredStageTimeout)
 	defer cancel()
 	if err := preserveAuthoredCandidateAnchor(ctx, m.paths.RepoDir(run.RepoID), event.ID, event.Request.CandidateSHA); err != nil {
 		return fmt.Errorf("cannot cancel pending authored child without its candidate anchor: %w", err)
 	}
-	return m.db.CancelPendingValidationAdmission(run.ID)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.db.CancelPendingValidationAdmission(ctx, run.ID)
 }
 
 // failUnstartedAuthoredChild records setupErr on an accepted child that was

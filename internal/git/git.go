@@ -918,7 +918,15 @@ func ResolveRef(ctx context.Context, dir, ref string) (string, error) {
 }
 
 func DirectRefTarget(ctx context.Context, dir, ref string) (string, bool, error) {
-	target, err := Run(ctx, dir, "symbolic-ref", "--quiet", "--no-recurse", ref)
+	return directRefTarget(ctx, Run, dir, ref)
+}
+
+func DirectBareRefTarget(ctx context.Context, dir, ref string) (string, bool, error) {
+	return directRefTarget(ctx, RunBare, dir, ref)
+}
+
+func directRefTarget(ctx context.Context, run func(context.Context, string, ...string) (string, error), dir, ref string) (string, bool, error) {
+	target, err := run(ctx, dir, "symbolic-ref", "--quiet", "--no-recurse", ref)
 	if err == nil {
 		return "", false, fmt.Errorf("ref %s is symbolic (target %s)", ref, target)
 	}
@@ -926,7 +934,7 @@ func DirectRefTarget(ctx context.Context, dir, ref string) (string, bool, error)
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 		return "", false, err
 	}
-	out, err := Run(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref)
+	out, err := run(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref)
 	if err != nil {
 		return "", false, err
 	}
