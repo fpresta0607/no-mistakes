@@ -30,7 +30,7 @@ func TestTokenUsageNormalizesProviderInputBuckets(t *testing.T) {
 		{"pi", func(t *testing.T) TokenUsage {
 			parser := &piParser{}
 			events := `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"done"}],"usage":{"input":10000,"output":500,"cacheRead":20000,"cacheWrite":1000}}}`
-			if err := parser.parse(context.Background(), strings.NewReader(events)); err != nil {
+			if err := parser.parse(strings.NewReader(events)); err != nil {
 				t.Fatal(err)
 			}
 			return parser.usage

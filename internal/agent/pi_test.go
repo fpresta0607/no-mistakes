@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -525,7 +526,7 @@ func TestPiParser_CapturesFirstValidSessionHeader(t *testing.T) {
 		`{"type":"session","id":"019ff2f3-5f31-744b-90b8-679074ff7687"}`,
 	}, "\n")
 	pp := &piParser{}
-	if err := pp.parse(context.Background(), strings.NewReader(stream)); err != nil {
+	if err := pp.parse(strings.NewReader(stream)); err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	if pp.sessionID != sessionID {
@@ -541,7 +542,7 @@ func TestPiParser_ClearsPriorAssistantErrorAfterSuccessfulRetry(t *testing.T) {
 	}, "\n")
 
 	pp := &piParser{}
-	if err := pp.parse(context.Background(), strings.NewReader(stream)); err != nil {
+	if err := pp.parse(strings.NewReader(stream)); err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	if pp.assistantError != "" {
@@ -562,7 +563,7 @@ func TestPiParser_SumsUniqueAssistantUsageAcrossTurns(t *testing.T) {
 	}, "\n")
 
 	pp := &piParser{}
-	if err := pp.parse(context.Background(), strings.NewReader(stream)); err != nil {
+	if err := pp.parse(strings.NewReader(stream)); err != nil {
 		t.Fatalf("parse: %v", err)
 	}
 	want := TokenUsage{InputTokens: 31, OutputTokens: 7, CacheReadTokens: 9, CacheCreationTokens: 11, Reported: true, CacheCreationReported: true}
@@ -684,7 +685,7 @@ func TestPiParser_NoTextDetailNamesTheFinalMessage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pp := &piParser{}
-			if err := pp.parse(context.Background(), strings.NewReader(tc.stream)); err != nil {
+			if err := pp.parse(strings.NewReader(tc.stream)); err != nil {
 				t.Fatalf("parse: %v", err)
 			}
 
@@ -874,40 +875,81 @@ func TestPiAgent_CompletedProviderFailureStaysExhaustedDuringRecording(t *testin
 }
 
 func TestPiAgent_ProviderFailureStaysExhaustedDuringPipeDrain(t *testing.T) {
-	const assistantError = `{"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":"HTTP 503"}]}`
-	for _, tc := range []struct {
-		name, posix, windows string
+	const toolEnd = `{"type":"tool_execution_end"}` + "\n"
+	for _, failure := range []struct {
+		name, finalEvent, posixExit, windowsExit string
 	}{
-		{"exit status", "echo 'HTTP 503' >&2\nexit 7\n", "echo HTTP 503 1>&2\r\nexit /b 7\r\n"},
-		{"terminal assistant error", "cat events\n", "type events\r\n"},
+		{"exit status", `{"type":"agent_end","messages":[]}`, "echo 'HTTP 503' >&2\nexit 7\n", "echo HTTP 503 1>&2\r\nexit /b 7\r\n"},
+		{"terminal assistant error", `{"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":"HTTP 503"}]}`, "", ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, "events"), []byte(assistantError+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			bin := writeFakePi(t, dir, "#!/bin/sh\ncat >/dev/null\necho draining >&2\nwhile [ ! -f reading ]; do sleep 0.02; done\n"+tc.posix,
-				"@echo off\r\nmore >nul\r\necho draining 1>&2\r\n:wait\r\nif not exist reading goto wait\r\n"+tc.windows)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			attempts := 0
-			opts := RunOpts{CWD: dir, Prompt: "review"}
-			opts.OnAttempt = func(Attempt) { attempts++ }
-			opts.OnLifecycle = func(event LifecycleEvent) {
-				if event.Phase == LifecyclePhaseActivity {
-					if err := os.WriteFile(filepath.Join(dir, "reading"), nil, 0o600); err != nil {
-						t.Error(err)
-					}
-					<-ctx.Done()
+		for _, pipe := range []string{"stderr", "stdout"} {
+			t.Run(failure.name+"/"+pipe, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				if err := os.WriteFile(filepath.Join(dir, "events"), []byte(toolEnd+failure.finalEvent+"\n"), 0o600); err != nil {
+					t.Fatal(err)
 				}
-			}
+				const waitPosix = "while [ ! -f reading ]; do sleep 0.02; done\n"
+				const waitWindows = ":wait\r\nif not exist reading goto wait\r\n"
+				posix, windows := "cat events\n"+waitPosix, "type events\r\n"+waitWindows
+				if pipe == "stderr" {
+					posix = "echo draining >&2\n" + waitPosix + "cat events\n"
+					windows = "echo draining 1>&2\r\n" + waitWindows + "type events\r\n"
+				}
+				bin := writeFakePi(t, dir, "#!/bin/sh\ncat >/dev/null\n"+posix+failure.posixExit,
+					"@echo off\r\nmore >nul\r\n"+windows+failure.windowsExit)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				attempts := 0
+				opts := RunOpts{CWD: dir, Prompt: "review"}
+				opts.OnAttempt = func(Attempt) { attempts++ }
+				opts.OnLifecycle = func(event LifecycleEvent) {
+					if event.Phase == LifecyclePhaseActivity {
+						if err := os.WriteFile(filepath.Join(dir, "reading"), nil, 0o600); err != nil {
+							t.Error(err)
+						}
+						<-ctx.Done()
+					}
+				}
 
-			_, err := (&piAgent{bin: bin}).Run(ctx, opts)
+				result, err := (&piAgent{bin: bin}).Run(ctx, opts)
 
-			if attempts != 1 || !errors.Is(err, context.DeadlineExceeded) || !IsTerminalProviderError(err) || !strings.Contains(err.Error(), "HTTP 503") {
-				t.Fatalf("after %d attempts, error = %v, want the deadline and the exhausted provider failure", attempts, err)
-			}
-		})
+				if result != nil || attempts != 1 || !errors.Is(err, context.DeadlineExceeded) || !IsTerminalProviderError(err) || !strings.Contains(err.Error(), "HTTP 503") ||
+					!strings.Contains(err.Error(), "tool ends=1, output tool=absent, agent_end=observed") {
+					t.Fatalf("after %d attempts, result = %+v, error = %v, want the terminal event, deadline and exhausted provider failure", attempts, result, err)
+				}
+				var exitErr *exec.ExitError
+				if failure.posixExit != "" && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 7) {
+					t.Fatalf("error = %v, want Pi's independent exit status 7", err)
+				}
+			})
+		}
+	}
+}
+
+func TestPiAgent_ForcedStdoutCloseDoesNotStartFallback(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const events = `{"type":"tool_execution_end"}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"tool finished"}}
+`
+	if err := os.WriteFile(filepath.Join(dir, "events"), []byte(events), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := writeFakePi(t, dir, "#!/bin/sh\ncat >/dev/null\ncat events\nexit 7\n", "@echo off\r\nmore >nul\r\ntype events\r\nexit /b 7\r\n")
+	next := &fallbackTestAgent{name: "next", run: func() (*Result, error) { return &Result{Text: "replayed"}, nil }}
+	chain := NewFallback([]Agent{&piAgent{bin: bin}, next})
+	opts := RunOpts{CWD: dir, Prompt: "review", OnChunk: func(text string) {
+		if text == "tool finished" {
+			const holdStdoutPastWaitDelay = 8 * time.Second
+			time.Sleep(holdStdoutPastWaitDelay)
+		}
+	}}
+
+	_, err := chain.Run(context.Background(), opts)
+
+	if !errors.Is(err, os.ErrClosed) || next.calls != 0 {
+		t.Fatalf("error = %v, fallback calls = %d, want the stdout read error without replay", err, next.calls)
 	}
 }
 

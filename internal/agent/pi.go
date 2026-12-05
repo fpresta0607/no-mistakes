@@ -141,19 +141,22 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (resul
 		stderrBuf, _ = io.ReadAll(started.stderr)
 	}()
 
-	if err := pp.parse(ctx, started.stdout); err != nil {
-		err = started.waitAfterParseError(err)
-		var exitErr *exec.ExitError
-		if !errors.Is(err, os.ErrClosed) || (!pp.agentEnded && !errors.As(started.wait(), &exitErr)) {
-			stderrWG.Wait()
-			err = errors.Join(err, piStdinError(<-stdinErrCh))
-			return pp.failedResult(), fmt.Errorf("pi parse events (result received: %t): %w", pp.agentEnded, err)
-		}
+	parseErr := pp.parse(started.stdout)
+	if parseErr != nil {
+		parseErr = started.waitAfterParseError(parseErr)
 	}
 
 	waitErr := started.waitKeepingResult(pp.agentEnded)
 	stderrWG.Wait()
 	stdinErr := piStdinError(<-stdinErrCh)
+	if parseErr != nil {
+		hasFinishedResult := pp.agentEnded && started.closedByWaitDelay(parseErr)
+		var exitErr *exec.ExitError
+		hasLateExit := ctx.Err() != nil && errors.Is(parseErr, os.ErrClosed) && errors.As(waitErr, &exitErr)
+		if !hasFinishedResult && !hasLateExit {
+			return pp.failedResult(), fmt.Errorf("pi parse events (result received: %t): %w", pp.agentEnded, errors.Join(parseErr, stdinErr))
+		}
+	}
 	stderr := strings.TrimSpace(string(stderrBuf))
 	// finished builds the Result of the turn's final output. The success path
 	// returns it, and so does a turn the owned-children check refused after it
@@ -382,7 +385,7 @@ type piParser struct {
 	toolEnds    int
 }
 
-func (p *piParser) parse(ctx context.Context, r io.Reader) error {
+func (p *piParser) parse(r io.Reader) error {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 256*1024*1024)
 
@@ -391,12 +394,6 @@ func (p *piParser) parse(ctx context.Context, r io.Reader) error {
 	p.seenUsage = make(map[string]struct{})
 
 	for scanner.Scan() {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
 		line := scanner.Bytes()
 		if len(line) == 0 {
 			continue
