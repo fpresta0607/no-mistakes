@@ -875,6 +875,7 @@ func TestPiAgent_CompletedProviderFailureStaysExhaustedDuringRecording(t *testin
 }
 
 func TestPiAgent_ProviderFailureStaysExhaustedDuringPipeDrain(t *testing.T) {
+	const delta = `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"buffered text"}}` + "\n"
 	const toolEnd = `{"type":"tool_execution_end"}` + "\n"
 	for _, failure := range []struct {
 		name, finalEvent, posixExit, windowsExit string
@@ -886,22 +887,26 @@ func TestPiAgent_ProviderFailureStaysExhaustedDuringPipeDrain(t *testing.T) {
 			t.Run(failure.name+"/"+pipe, func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
-				if err := os.WriteFile(filepath.Join(dir, "events"), []byte(toolEnd+failure.finalEvent+"\n"), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, "events"), []byte(delta+toolEnd+failure.finalEvent+"\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				const waitPosix = "while [ ! -f reading ]; do sleep 0.02; done\n"
 				const waitWindows = ":wait\r\nif not exist reading goto wait\r\n"
 				posix, windows := "cat events\n"+waitPosix, "type events\r\n"+waitWindows
+				wantText := ""
 				if pipe == "stderr" {
 					posix = "echo draining >&2\n" + waitPosix + "cat events\n"
 					windows = "echo draining 1>&2\r\n" + waitWindows + "type events\r\n"
+					wantText = "buffered text"
 				}
 				bin := writeFakePi(t, dir, "#!/bin/sh\ncat >/dev/null\n"+posix+failure.posixExit,
 					"@echo off\r\nmore >nul\r\n"+windows+failure.windowsExit)
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
 				attempts := 0
+				var chunks strings.Builder
 				opts := RunOpts{CWD: dir, Prompt: "review"}
+				opts.OnChunk = func(text string) { chunks.WriteString(text) }
 				opts.OnAttempt = func(Attempt) { attempts++ }
 				opts.OnLifecycle = func(event LifecycleEvent) {
 					if event.Phase == LifecyclePhaseActivity {
@@ -914,6 +919,9 @@ func TestPiAgent_ProviderFailureStaysExhaustedDuringPipeDrain(t *testing.T) {
 
 				result, err := (&piAgent{bin: bin}).Run(ctx, opts)
 
+				if got := chunks.String(); got != wantText {
+					t.Errorf("delivered text = %q, want %q", got, wantText)
+				}
 				if result != nil || attempts != 1 || !errors.Is(err, context.DeadlineExceeded) || !IsTerminalProviderError(err) || !strings.Contains(err.Error(), "HTTP 503") ||
 					!strings.Contains(err.Error(), "tool ends=1, output tool=absent, agent_end=observed") {
 					t.Fatalf("after %d attempts, result = %+v, error = %v, want the terminal event, deadline and exhausted provider failure", attempts, result, err)

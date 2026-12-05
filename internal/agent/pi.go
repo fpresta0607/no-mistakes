@@ -85,7 +85,14 @@ func (a *piAgent) runOnce(ctx context.Context, opts RunOpts, strict bool) (resul
 	}
 	var pid int
 	var wasCanceled bool
-	pp := &piParser{onChunk: opts.OnChunk}
+	pp := &piParser{}
+	if onChunk := opts.OnChunk; onChunk != nil {
+		pp.onChunk = func(text string) {
+			if ctx.Err() == nil {
+				onChunk(text)
+			}
+		}
+	}
 	defer func() {
 		if pid == 0 {
 			return
