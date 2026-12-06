@@ -462,7 +462,7 @@ func newValidationAnchorFixture(t *testing.T) *validationAnchorFixture {
 		CandidateSHA: head, CandidateTree: gitIn(t, h, caller, "rev-parse", "HEAD^{tree}"), LaunchNonce: *original.Run.LaunchNonce,
 		ValidationGeneration: *original.Run.LaunchValidationGeneration, IntentDigest: *original.Run.LaunchIntentDigest,
 		ControllerPolicy: authoredvalidation.ControllerPolicy{SHA256: strings.Repeat("a", 64), Class: "ordinary", ReviewCycles: 2},
-		LaunchAssertion: &assertion, HistoricalSourceCompleteness: "unknown", Reason: "Validate the exact terminal candidate",
+		LaunchAssertion:  &assertion, HistoricalSourceCompleteness: "unknown", Reason: "Validate the exact terminal candidate",
 		TerminalGeneration: "interrupted-lane", AcceptUnknownSource: true, SourceAnchors: map[string]string{"gate/" + verifiedRef: head},
 	}
 	return &validationAnchorFixture{harness: h, root: root, database: database, gate: gate, forge: forge, verifiedRef: verifiedRef, original: original, request: request}
