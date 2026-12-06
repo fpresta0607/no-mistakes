@@ -446,11 +446,8 @@ func observeAgentActivity(opts *agent.RunOpts) *agentActivity {
 			activity.observeProviderWait()
 		case agent.LifecyclePhaseExit:
 			activity.observeExit()
-			// Exit is the deadline's own consequence: cancelling the context
-			// kills the subprocess and the adapter reports it. Counting that as
-			// agent output would make every timeout claim the agent was busy
-			// until the last instant, which is the fabricated-evidence problem
-			// this measurement replaces.
+			// Cancellation can terminate the subprocess. Counting an exit as
+			// output would make a quiet process appear active at the deadline.
 		default:
 			// Unknown lifecycle phases are adapter control metadata, not evidence
 			// of assistant text or subprocess output.
@@ -494,7 +491,7 @@ type agentBudget struct {
 func (b *agentBudget) bound(deadlineExceeded bool) string {
 	ran := roundActivity(time.Since(b.start))
 	if b.working <= 0 {
-		return fmt.Sprintf("after %s (silent budget; no still-working cap is set; ran %s)",
+		return fmt.Sprintf("after %s (absolute deadline; no still-working cap is set; ran %s)",
 			b.timeout, ran)
 	}
 	if deadlineExceeded {
@@ -505,9 +502,8 @@ func (b *agentBudget) bound(deadlineExceeded bool) string {
 		b.timeout, ran)
 }
 
-// AgentBudgetBound renders which bound cut an invocation for a step's own
-// timeout message: the silent budget or the still-working cap, plus the
-// elapsed time.
+// AgentBudgetBound reports the limit that ended the invocation and the elapsed
+// time for use in a step's timeout message.
 // Errors the shared seam did not diagnose fall back to naming timeout.
 func AgentBudgetBound(err error, timeout time.Duration) string {
 	var inv *agentInvocationError
@@ -624,19 +620,18 @@ func classifyAgentRun(ctx context.Context, budget *agentBudget, activity *agentA
 	return cause
 }
 
-// diagnoseAgentTimeout builds the one error a timed-out invocation returns. It
-// always carries the measured activity evidence and, crucially, whatever the
-// adapter reported - a killed native agent's stderr and exit status is the only
-// account of what the process was doing, and dropping it is what made this
-// failure mode undiagnosable in the first place.
+// diagnoseAgentTimeout keeps measured activity alongside any distinct adapter
+// report. The adapter can return the pipeline's own timeout cause verbatim.
 func diagnoseAgentTimeout(prefix, bound string, activity *agentActivity, adapterErr, cause error) error {
 	parts := make([]string, 0, 3)
 	if prefix != "" {
 		parts = append(parts, prefix)
 	}
 	parts = append(parts, activity.evidence())
-	if clause := agentReportClause(adapterErr); clause != "" {
-		parts = append(parts, clause)
+	if adapterErr != nil && !(errors.Is(adapterErr, cause) && adapterErr.Error() == cause.Error()) {
+		if clause := agentReportClause(adapterErr); clause != "" {
+			parts = append(parts, clause)
+		}
 	}
 	return &agentInvocationError{
 		message: strings.Join(parts, "; "),
@@ -666,7 +661,7 @@ func agentReportClause(err error) string {
 	if len([]rune(text)) > max {
 		text = string([]rune(text)[:max]) + "..."
 	}
-	return "agent reported: " + text
+	return "agent reported: " + text + " (timing relative to deadline unknown)"
 }
 
 // agentInvocationError carries both the deadline cause (so a step's own
