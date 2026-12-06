@@ -234,7 +234,7 @@ func TestAxiTerminalValidationReattestsInterruptedAnchor(t *testing.T) {
 	h.Respond(successor.ID, types.StepReview, types.ActionApprove)
 	finished := h.WaitForRun(branch, 90*time.Second)
 	if finished.ID != successor.ID || finished.Status != types.RunCompleted || finished.HeadSHA != head || !finished.CIReady {
-		t.Fatalf("fresh validation did not finish on the candidate: id=%s status=%s head=%s error=%v", finished.ID, finished.Status, finished.HeadSHA, finished.Error)
+		t.Fatalf("fresh validation did not finish on the candidate: id=%s status=%s head=%s error=%v", finished.ID, finished.Status, finished.HeadSHA, deref(finished.Error))
 	}
 	if state := readStatefulGH(t, fixture.forge); state.PRs[branch] == nil || h.UpstreamBranchSHA(branch) != head {
 		t.Fatal("fresh Push and PR did not deliver the exact candidate to the fixture")
