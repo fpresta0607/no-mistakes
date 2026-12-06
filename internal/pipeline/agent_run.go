@@ -620,11 +620,8 @@ func classifyAgentRun(ctx context.Context, budget *agentBudget, activity *agentA
 	return cause
 }
 
-// diagnoseAgentTimeout builds the one error a timed-out invocation returns. It
-// always carries the measured activity evidence and, crucially, whatever the
-// adapter reported - a killed native agent's stderr and exit status is the only
-// account of what the process was doing, and dropping it is what made this
-// failure mode undiagnosable in the first place.
+// diagnoseAgentTimeout keeps measured activity alongside any distinct adapter
+// report. The adapter can return the pipeline's own timeout cause verbatim.
 func diagnoseAgentTimeout(prefix, bound string, activity *agentActivity, adapterErr, cause error) error {
 	parts := make([]string, 0, 3)
 	if prefix != "" {
