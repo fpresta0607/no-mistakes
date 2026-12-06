@@ -101,6 +101,22 @@ func TestAxiAuthoredValidationHasFreshStagesAndNoRepairAuthorityAfterCrash(t *te
 	if err := os.WriteFile(admissionFile, payload, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	anchor := "refs/no-mistakes/authored-candidate/" + request.Digest()
+	gate := root.RepoDir(request.RepoID)
+	unlock := lockValidationAnchor(t, gate, anchor)
+	if out, err := h.RunInDir(caller, "axi", "validate-authored", "--admission-file", admissionFile, "--wait", "30s"); err == nil || !strings.Contains(out, anchor) {
+		t.Fatalf("admission did not refuse the locked anchor: %v\n%s", err, out)
+	}
+	database, err = db.OpenReadOnly(root.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := database.GetValidationAdmission(parent.ID)
+	database.Close()
+	if err != nil || event != nil {
+		t.Fatalf("locked anchor created a child: %+v, %v", event, err)
+	}
+	unlock()
 	output, err := h.RunInDir(caller, "axi", "validate-authored", "--admission-file", admissionFile, "--wait", "30s")
 	if err != nil || !strings.Contains(output, "automatic_repairs_remaining: 0") || !strings.Contains(output, "controller_assertion") {
 		t.Fatalf("public authored admission: %v\n%s", err, output)
@@ -108,6 +124,9 @@ func TestAxiAuthoredValidationHasFreshStagesAndNoRepairAuthorityAfterCrash(t *te
 	child := waitForStepStatus(t, h, branch, types.StepReview, types.StepStatusAwaitingApproval, 60*time.Second)
 	if child.ID == parent.ID {
 		t.Fatal("admission restarted the cancelled predecessor")
+	}
+	if gitIn(t, h, gate, "rev-parse", anchor) != request.CandidateSHA {
+		t.Fatal("exact retry did not preserve the candidate anchor")
 	}
 	database, err = db.OpenReadOnly(root.DB())
 	if err != nil {
@@ -240,5 +259,22 @@ func TestAxiAuthoredValidationHasFreshStagesAndNoRepairAuthorityAfterCrash(t *te
 	}
 	if event, err := database.GetValidationAdmission(child.ID); err != nil || event != nil {
 		t.Fatalf("refused descendant recorded an admission: %+v %v", event, err)
+	}
+}
+
+func lockValidationAnchor(t *testing.T, gate, ref string) func() {
+	t.Helper()
+	lock := filepath.Join(gate, filepath.FromSlash(ref)+".lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(lock); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
