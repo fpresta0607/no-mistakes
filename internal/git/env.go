@@ -5,11 +5,42 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 
 	"github.com/kunchenguid/no-mistakes/internal/runenv"
 )
 
 type environmentContextKey struct{}
+type repositoryObjectsContextKey struct{}
+
+var objectDirectoryOverrides = []string{"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
+
+func WithRepositoryObjects(ctx context.Context) context.Context {
+	return context.WithValue(ctx, repositoryObjectsContextKey{}, true)
+}
+
+func RepositoryObjectsOverlay(overlay runenv.Overlay) runenv.Overlay {
+	overlay = overlay.Clone()
+	overlay.Unset = append(overlay.Unset, objectDirectoryOverrides...)
+	for key := range overlay.Set {
+		name := key
+		if runtime.GOOS == "windows" {
+			name = strings.ToUpper(name)
+		}
+		if slices.Contains(objectDirectoryOverrides, name) {
+			delete(overlay.Set, key)
+		}
+	}
+	return overlay
+}
+
+func RepositoryObjectsEnv(ctx context.Context, env []string) []string {
+	if ctx != nil && ctx.Value(repositoryObjectsContextKey{}) == true {
+		return (runenv.Overlay{Unset: objectDirectoryOverrides}).Apply(env)
+	}
+	return env
+}
 
 // WithEnvironment freezes an environment overlay into ctx for Git commands
 // and any hooks or credential helpers they spawn.
@@ -27,7 +58,7 @@ func nonInteractiveEnvForContext(ctx context.Context, dir string) []string {
 			base = overlay.Apply(base)
 		}
 	}
-	return NonInteractiveEnvFrom(base, dir)
+	return NonInteractiveEnvFrom(RepositoryObjectsEnv(ctx, base), dir)
 }
 
 // NonInteractiveEnv returns the environment for a subprocess that may invoke

@@ -64,6 +64,48 @@ func TestDecodeRejectsAmbiguousAndBroaderAdmissionInputs(t *testing.T) {
 	}
 }
 
+func TestDecodeRequiresCanonicalMissingAnchorAttestationFields(t *testing.T) {
+	request := requestFixture()
+	request.TerminalGeneration, request.AcceptUnknownSource, request.LaunchAssertion.Apply = "independent-lane", true, true
+	loss := MissingAnchorAttestation{
+		Ref: "refs/no-mistakes/authored-candidate/failed", CandidateSHA: request.CandidateSHA,
+		PriorVerification: "unknown", Reason: "accept the loss",
+	}
+	request.MissingAnchorAttestation = &loss
+	payload, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := json.Marshal(loss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(payload)
+	if err != nil || decoded.MissingAnchorAttestation == nil || *decoded.MissingAnchorAttestation != loss {
+		t.Fatalf("canonical attestation = %+v, %v", decoded, err)
+	}
+	for field, value := range map[string]string{
+		"ref": loss.Ref, "candidate_sha": loss.CandidateSHA, "prior_verification": "unknown", "reason": loss.Reason,
+	} {
+		t.Run(field, func(t *testing.T) {
+			member := `"` + field + `":"` + value + `"`
+			alias := `"` + strings.ToUpper(field) + `":"` + value + `"`
+			for _, replacement := range []string{member + "," + member, alias, member + "," + alias} {
+				ambiguous := bytes.Replace(canonical, []byte(member), []byte(replacement), 1)
+				if _, err := Decode(bytes.Replace(payload, canonical, ambiguous, 1)); err == nil {
+					t.Fatalf("accepted ambiguous attestation %s", ambiguous)
+				}
+			}
+		})
+	}
+	conflict := bytes.Replace(canonical, []byte(`"prior_verification":"unknown"`), []byte(`"prior_verification":"verified","PRIOR_VERIFICATION":"unknown"`), 1)
+	for _, invalid := range [][]byte{conflict, []byte(`null`)} {
+		if _, err := Decode(bytes.Replace(payload, canonical, invalid, 1)); err == nil {
+			t.Fatalf("accepted invalid attestation %s", invalid)
+		}
+	}
+}
+
 // TestDecodeAcceptsAPredecessorProofBesideACurrentSelection pins issue #492:
 // an authored admission may prove its predecessor's original selection in
 // predecessor_launch_assertion while launch_assertion names the successor's

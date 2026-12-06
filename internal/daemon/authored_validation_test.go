@@ -23,10 +23,12 @@ import (
 	"github.com/kunchenguid/no-mistakes/internal/authoredvalidation"
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/config"
+	"github.com/kunchenguid/no-mistakes/internal/custody"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
 	"github.com/kunchenguid/no-mistakes/internal/ipc"
 	"github.com/kunchenguid/no-mistakes/internal/launchassert"
+	"github.com/kunchenguid/no-mistakes/internal/paths"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
 	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
 	"github.com/kunchenguid/no-mistakes/internal/realpath"
@@ -37,6 +39,7 @@ import (
 type authoredFixtureStep struct {
 	name  types.StepName
 	calls *atomic.Int32
+	err   error
 }
 
 func TestAuthoredPublicationProofChecksLiveProviderFactsAndRefusesRaces(t *testing.T) {
@@ -230,13 +233,17 @@ func TestAuthoredAdmissionOnABusyDaemonCompletesWhenEachStageFitsItsBudget(t *te
 	originalTimeout := authoredStageTimeout
 	authoredStageTimeout = 6 * time.Second
 	t.Cleanup(func() { authoredStageTimeout = originalTimeout })
-	busy := authoredStageTimeout / 2
+	busy := 4 * time.Second
 	hooks := filepath.Join(gate, "hooks")
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	slowCheckout := fmt.Sprintf("#!/bin/sh\nsleep %d\n", int(busy.Seconds()))
 	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte(slowCheckout), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	slowAnchor := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = prepared ]; then\n  while read old new ref; do\n    case \"$ref\" in refs/no-mistakes/authored-candidate/*) sleep %d;; esac\n  done\nfi\n", int(busy.Seconds()))
+	if err := os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte(slowAnchor), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	branchLock := manager.branchMutex(request.Request.RepoID, request.Request.Branch)
@@ -865,9 +872,10 @@ func TestAuthoredAdmissionRunsNewTrustedCustomGates(t *testing.T) {
 
 func TestAuthoredPendingAdmissionStaysIdleAcrossStartupAndCanBeCancelled(t *testing.T) {
 	var calls atomic.Int32
-	manager, database, repo, request, _ := authoredAdmissionFixture(t, func() []pipeline.Step {
+	manager, database, repo, request, gate := authoredAdmissionFixture(t, func() []pipeline.Step {
 		return []pipeline.Step{&authoredFixtureStep{name: types.StepReview, calls: &calls}}
 	})
+	gitCmd(t, gate, "fetch", "--no-tags", "--no-write-fetch-head", repo.WorkingPath, request.Request.CandidateSHA)
 	snapshot, err := database.ReadTerminalSnapshot(request.Request.PredecessorID)
 	if err != nil {
 		t.Fatal(err)
@@ -893,6 +901,27 @@ func TestAuthoredPendingAdmissionStaysIdleAcrossStartupAndCanBeCancelled(t *test
 	if err != nil || child.Status != types.RunPending || calls.Load() != 0 {
 		t.Fatalf("startup ran or terminalized untouched acceptance: %+v calls=%d error=%v", child, calls.Load(), err)
 	}
+	gitCmd(t, gate, "update-ref", "refs/heads/"+repo.DefaultBranch, request.Request.CandidateSHA)
+	if _, err := manager.validateAuthored(t.Context(), request, os.Getpid()); err == nil || !strings.Contains(err.Error(), "trusted") {
+		t.Fatalf("old admission could still launch after its trusted source moved: %v", err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	lockFile := filepath.Join(gate, filepath.FromSlash(ref)+".lock")
+	if err := os.MkdirAll(filepath.Dir(lockFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lockFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.HandleCancel(t.Context(), child.ID); err == nil || !strings.Contains(err.Error(), ref) {
+		t.Fatalf("cancel with a locked missing candidate anchor = %v", err)
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("failed cancellation changed the pending acceptance: %v", err)
+	}
+	if err := os.Remove(lockFile); err != nil {
+		t.Fatal(err)
+	}
 	subscription, err := manager.Subscribe(child.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -901,8 +930,11 @@ func TestAuthoredPendingAdmissionStaysIdleAcrossStartupAndCanBeCancelled(t *test
 	eventContext, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	subscription.Next(eventContext)
-	if err := manager.HandleCancel(child.ID); err != nil {
+	if err := manager.HandleCancel(t.Context(), child.ID); err != nil {
 		t.Fatalf("cancel pending authored acceptance: %v", err)
+	}
+	if head, exists, err := git.DirectRefTarget(t.Context(), gate, ref); err != nil || !exists || head != request.Request.CandidateSHA {
+		t.Fatalf("cancelled candidate anchor = %q, exists=%v, err=%v", head, exists, err)
 	}
 	cancelEvent, ok := subscription.Next(eventContext)
 	if !ok || cancelEvent.Type != ipc.EventRunCompleted || cancelEvent.Status == nil || *cancelEvent.Status != string(types.RunCancelled) || cancelEvent.Error == nil || *cancelEvent.Error != types.RunCancelReasonAbortedByUser {
@@ -914,6 +946,357 @@ func TestAuthoredPendingAdmissionStaysIdleAcrossStartupAndCanBeCancelled(t *test
 	repeated, err := manager.validateAuthored(context.Background(), request, os.Getpid())
 	if err != nil || repeated.Started || repeated.Receipt.RunID != child.ID || calls.Load() != 0 {
 		t.Fatalf("cancelled child restarted: %+v %v", repeated, err)
+	}
+	childSnapshot, err := database.ReadTerminalSnapshot(child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Request.PredecessorID, request.Request.SnapshotDigest, request.Request.LaunchNonce = child.ID, childSnapshot.Digest(), *child.LaunchNonce
+	request.Request.TerminalGeneration, request.Request.AcceptUnknownSource = "after-trusted-source-move", true
+	request.Request.LaunchAssertion.Apply = true
+	request.Request.LaunchAssertion.TrustedSHA = request.Request.CandidateSHA
+	request.Request.SourceAnchors, err = branchsync.TerminalValidationAnchors(t.Context(), database, gate, repo.WorkingPath, child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	successor, err := manager.validateAuthored(t.Context(), request, os.Getpid())
+	if err != nil || successor == nil || !successor.Started || successor.Receipt.RunID == child.ID {
+		t.Fatalf("fresh terminal validation after cancellation = %+v, %v", successor, err)
+	}
+	if run := waitForRunTerminalState(t, database, successor.Receipt.RunID); run.Status != types.RunCompleted || run.HeadSHA != request.Request.CandidateSHA || calls.Load() != 1 {
+		t.Fatalf("terminal successor = %s at %s, review calls=%d", run.Status, run.HeadSHA, calls.Load())
+	}
+}
+
+func pendingAuthoredCancellationFixture(t *testing.T, shouldImportCandidate bool) (*RunManager, *db.DB, *db.Repo, *db.ValidationAdmission, string) {
+	t.Helper()
+	review := &mockPassStep{name: types.StepReview}
+	manager, database, repo, params, gate := authoredAdmissionFixture(t, func() []pipeline.Step { return []pipeline.Step{review} })
+	if shouldImportCandidate {
+		gitCmd(t, gate, "fetch", "--no-tags", "--no-write-fetch-head", repo.WorkingPath, params.Request.CandidateSHA)
+	}
+	snapshot, err := database.ReadTerminalSnapshot(params.Request.PredecessorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection := params.Request.LaunchAssertion
+	proof, err := selection.Verify(selection.TrustedSHA, selection.Profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, _, err := database.AcceptValidationAdmission(t.Context(), db.ValidationAdmission{
+		Request: params.Request, Snapshot: *snapshot, AssertionProof: proof,
+		WorktreeRoot: filepath.Dir(manager.paths.WorktreeDir(repo.ID, "pending")), Operator: "fixture", Steps: []types.StepName{types.StepReview},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manager, database, repo, event, gate
+}
+
+func TestAuthoredPendingCancellationRefusesAnIncompleteGateInsideACheckout(t *testing.T) {
+	manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t, true)
+	gatePaths := manager.paths
+	manager.paths = paths.WithRoot(filepath.Join(repo.WorkingPath, "nested-nm-home"))
+	if err := os.MkdirAll(manager.paths.RepoDir(repo.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+
+	if err := manager.HandleCancel(t.Context(), event.ChildID); err == nil {
+		t.Fatal("cancelled the pending child without a usable gate")
+	}
+	if _, exists, err := git.DirectRefTarget(t.Context(), repo.WorkingPath, ref); err != nil || exists {
+		t.Fatalf("the enclosing checkout's candidate ref changed: exists=%v, err=%v", exists, err)
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("the refused cancellation changed the pending child: %v", err)
+	}
+
+	manager.paths = gatePaths
+	if err := manager.HandleCancel(t.Context(), event.ChildID); err != nil {
+		t.Fatalf("cancellation with the managed bare gate: %v", err)
+	}
+	child, err := database.GetRun(event.ChildID)
+	if err != nil || child == nil || child.Status != types.RunCancelled {
+		t.Fatalf("child after retrying cancellation = %+v, %v", child, err)
+	}
+	if head, exists, err := git.DirectRefTarget(t.Context(), gate, ref); err != nil || !exists || head != event.Request.CandidateSHA {
+		t.Fatalf("managed gate candidate anchor = %q, exists=%v, err=%v", head, exists, err)
+	}
+}
+
+func TestAuthoredPendingCancellationRefusesARedirectedCommonDirectory(t *testing.T) {
+	manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t, true)
+	backup := filepath.Join(t.TempDir(), "backup.git")
+	gitCmd(t, "", "init", "--bare", backup)
+	gitCmd(t, backup, "fetch", "--no-tags", "--no-write-fetch-head", repo.WorkingPath, event.Request.CandidateSHA)
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+
+	t.Run("redirected", func(t *testing.T) {
+		t.Setenv("GIT_COMMON_DIR", backup)
+		if err := manager.HandleCancel(t.Context(), event.ChildID); err == nil || !strings.Contains(err.Error(), "common directory differs") {
+			t.Fatalf("cancel with a foreign Git common directory = %v", err)
+		}
+	})
+	for _, directory := range []string{backup, gate} {
+		if _, exists, err := git.DirectRefTarget(t.Context(), directory, ref); err != nil || exists {
+			t.Fatalf("ref changed in %s: exists=%v, err=%v", directory, exists, err)
+		}
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("redirected request changed the pending child: %v", err)
+	}
+	if err := manager.HandleCancel(t.Context(), event.ChildID); err != nil {
+		t.Fatalf("retry with the registered common directory: %v", err)
+	}
+	if head, exists, err := git.DirectRefTarget(t.Context(), gate, ref); err != nil || !exists || head != event.Request.CandidateSHA {
+		t.Fatalf("registered gate anchor = %q, exists=%v, err=%v", head, exists, err)
+	}
+}
+
+func TestAuthoredPendingCancellationAndReplayUseTheGateObjectStore(t *testing.T) {
+	for _, variable := range []string{"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} {
+		t.Run(variable, func(t *testing.T) {
+			manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t, false)
+			candidate := event.Request.CandidateSHA
+			ref := "refs/no-mistakes/authored-candidate/" + event.ID
+			if _, err := git.Run(t.Context(), gate, "cat-file", "-t", candidate); err == nil {
+				t.Fatal("fixture candidate was already in the gate")
+			}
+			t.Run("with override", func(t *testing.T) {
+				t.Setenv(variable, filepath.Join(repo.WorkingPath, ".git", "objects"))
+				if err := manager.HandleCancel(t.Context(), event.ChildID); err == nil || !strings.Contains(err.Error(), "verify candidate commit") {
+					t.Fatalf("cancel with candidate only in the override store = %v", err)
+				}
+				if err := database.ValidatePendingAdmission(event); err != nil {
+					t.Fatalf("refused cancellation changed the pending child: %v", err)
+				}
+				if _, exists, err := git.DirectRefTarget(t.Context(), gate, ref); err != nil || exists {
+					t.Fatalf("cancel wrote an anchor: exists=%v, err=%v", exists, err)
+				}
+				params := ipc.ValidateAuthoredParams{Request: event.Request, CallerDir: event.Request.CallerDir}
+				result, err := manager.validateAuthored(t.Context(), params, os.Getpid())
+				if err != nil || result == nil || !result.Started || result.Receipt.RunID != event.ChildID {
+					t.Fatalf("exact replay with the override = %+v, %v", result, err)
+				}
+				if child := waitForRunTerminalState(t, database, event.ChildID); child.Status != types.RunCompleted {
+					t.Fatalf("replayed child status = %s", child.Status)
+				}
+				manager.wg.Wait()
+			})
+			if head, err := git.ResolveRef(t.Context(), gate, ref); err != nil || head != candidate {
+				t.Fatalf("gate anchor after removing the override = %q, %v", head, err)
+			}
+		})
+	}
+}
+
+func TestAuthoredPendingReplayRunsValidationWithAnEmptyObjectOverride(t *testing.T) {
+	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t, false)
+	candidate := event.Request.CandidateSHA
+	if _, err := git.Run(t.Context(), gate, "cat-file", "-t", candidate); err == nil {
+		t.Fatal("fixture candidate was already in the gate")
+	}
+	t.Run("override lacks the candidate", func(t *testing.T) {
+		t.Setenv("GIT_OBJECT_DIRECTORY", t.TempDir())
+		params := ipc.ValidateAuthoredParams{Request: event.Request, CallerDir: event.Request.CallerDir}
+		result, err := manager.validateAuthored(t.Context(), params, os.Getpid())
+		if err != nil || result == nil || !result.Started || result.Receipt.RunID != event.ChildID {
+			t.Fatalf("exact replay = %+v, %v", result, err)
+		}
+		child := waitForRunTerminalState(t, database, event.ChildID)
+		manager.wg.Wait()
+		if child.Status != types.RunCompleted || child.TerminalHeadVerifiedAt == nil {
+			t.Fatalf("replay status = %s, terminal head verified = %v", child.Status, child.TerminalHeadVerifiedAt != nil)
+		}
+		recorded, err := database.GetStepsByRun(child.ID)
+		if err != nil || len(recorded) != 1 || recorded[0].StepName != types.StepReview || recorded[0].Status != types.StepStatusCompleted {
+			t.Fatalf("replay did not complete Review: %+v, %v", recorded, err)
+		}
+	})
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	if head, err := git.ResolveRef(t.Context(), gate, ref); err != nil || head != candidate {
+		t.Fatalf("gate anchor after removing the override = %q, %v", head, err)
+	}
+}
+
+func TestFailedAuthoredReplayClearsCleanWorktreeWithAnEmptyObjectOverride(t *testing.T) {
+	manager, database, _, event, _ := pendingAuthoredCancellationFixture(t, false)
+	var calls atomic.Int32
+	reviewErr := errors.New("fixture Review failed")
+	manager.steps = func() []pipeline.Step {
+		return []pipeline.Step{&authoredFixtureStep{name: types.StepReview, calls: &calls, err: reviewErr}}
+	}
+	t.Setenv("GIT_OBJECT_DIRECTORY", t.TempDir())
+	params := ipc.ValidateAuthoredParams{Request: event.Request, CallerDir: event.Request.CallerDir}
+	result, err := manager.validateAuthored(t.Context(), params, os.Getpid())
+	if err != nil || result == nil || !result.Started || result.Receipt.RunID != event.ChildID {
+		t.Fatalf("exact replay = %+v, %v", result, err)
+	}
+	if child := waitForRunTerminalState(t, database, event.ChildID); child.Status != types.RunFailed || calls.Load() != 1 {
+		t.Fatalf("replay status = %s, Review calls = %d", child.Status, calls.Load())
+	}
+	manager.wg.Wait()
+	child, err := database.GetRun(event.ChildID)
+	if err != nil || child == nil || child.TerminalSourceState == nil || *child.TerminalSourceState != "clean:"+event.Request.CandidateSHA {
+		t.Fatalf("failed replay did not retain the clean candidate observation: %+v, %v", child, err)
+	}
+	if _, err := os.Stat(event.InitialChild.WorktreePath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("clean failed worktree was not removed: %v", err)
+	}
+}
+
+func TestAuthoredCrashRecoveryAnchorsCandidateWithAnEmptyObjectOverride(t *testing.T) {
+	manager, database, repo, event, gate := pendingAuthoredCancellationFixture(t, true)
+	candidate := event.Request.CandidateSHA
+	workDir := event.InitialChild.WorktreePath()
+	if err := git.WorktreeAdd(t.Context(), gate, workDir, candidate); err != nil {
+		t.Fatal(err)
+	}
+	published := db.PushBinding{
+		HeadSHA: event.Snapshot.Run.HeadSHA, TargetKind: "upstream",
+		TargetFingerprint: branchsync.TargetFingerprint(repo.PushURL()), Ref: "refs/heads/feature",
+	}
+	if err := database.UpdateRunPushBinding(event.ChildID, published); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("restart under object override", func(t *testing.T) {
+		t.Setenv("GIT_OBJECT_DIRECTORY", t.TempDir())
+		verifiedHeads := preserveStaleRunHeads(database, manager.paths, nil)
+		if head := verifiedHeads[event.ChildID]; head != candidate {
+			t.Fatalf("verified crash head = %q, want %s", head, candidate)
+		}
+		if _, err := database.RecoverStaleRunsExcept("daemon crashed during execution", nil, verifiedHeads); err != nil {
+			t.Fatal(err)
+		}
+		if skip, reason := skipWorktreeCleanup(t.Context(), database, event.ChildID, workDir); skip {
+			t.Fatalf("startup kept the clean anchored checkout: %s", reason)
+		}
+		child, err := database.GetRun(event.ChildID)
+		if err != nil || child == nil || child.Status != types.RunFailed || child.HeadSHA != candidate || child.TerminalHeadVerifiedAt == nil || child.TerminalSourceState == nil || *child.TerminalSourceState != "clean:"+candidate {
+			t.Fatalf("crash-terminalized child = %+v, %v", child, err)
+		}
+	})
+	if head, err := git.ResolveRef(t.Context(), gate, custody.RecoveryRef(event.ChildID)); err != nil || head != candidate {
+		t.Fatalf("gate recovery anchor after removing the override = %q, %v", head, err)
+	}
+}
+
+func blockPendingCancellationAnchor(t *testing.T, event *db.ValidationAdmission, gate string) (entered, blocked string) {
+	t.Helper()
+	markers := t.TempDir()
+	entered, blocked = filepath.Join(markers, "entered"), filepath.Join(markers, "blocked")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(gate, "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	script := "#!/bin/sh\nif [ \"$1\" = prepared ]; then\n  while read old new ref; do\n    if [ \"$ref\" = " + shellQuoteForTest(ref) + " ]; then\n      : > " + shellQuoteForTest(filepath.ToSlash(entered)) + "\n      while [ -e " + shellQuoteForTest(filepath.ToSlash(blocked)) + " ]; do sleep 0.05; done\n    fi\n  done\nfi\n"
+	if err := os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return entered, blocked
+}
+
+func TestAuthoredPendingCancellationHonorsTheIPCDeadlineDuringAnchorWrite(t *testing.T) {
+	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t, true)
+	entered, blocked := blockPendingCancellationAnchor(t, event, gate)
+	server := ipc.NewServer()
+	registerHandlers(server, manager, database, func() {})
+	client, err := ipc.Dial(serveTestIPC(t, server))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	defer os.Remove(blocked)
+
+	err = client.CallWithTimeout(ipc.MethodCancelRun, ipc.CancelRunParams{RunID: event.ChildID}, nil, 12*time.Second)
+
+	if _, err := os.Stat(entered); err != nil {
+		t.Fatalf("deadline did not interrupt the candidate anchor write: %v", err)
+	}
+	var refusal *ipc.RPCError
+	if !errors.As(err, &refusal) || !strings.Contains(refusal.Error(), "context deadline exceeded") {
+		t.Fatalf("cancel RPC = %v, want a deadline refusal from the daemon", err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	waitContext, stopWaiting := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stopWaiting()
+	branchLock := manager.branchMutex(event.Request.RepoID, event.Request.Branch)
+	if err := lockContext(waitContext, branchLock); err != nil {
+		t.Fatalf("expired cancellation kept the branch locked: %v", err)
+	}
+	defer branchLock.Unlock()
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("the expired cancellation changed the pending child: %v", err)
+	}
+}
+
+func TestAuthoredPendingCancellationLeavesTheChildPendingAfterClientDisconnect(t *testing.T) {
+	manager, database, _, event, gate := pendingAuthoredCancellationFixture(t, true)
+	entered, blocked := blockPendingCancellationAnchor(t, event, gate)
+	server := ipc.NewServer()
+	requestContext := make(chan context.Context, 1)
+	serverResult := make(chan error, 1)
+	server.Handle(ipc.MethodCancelRun, func(ctx context.Context, _ json.RawMessage) (interface{}, error) {
+		requestContext <- ctx
+		err := manager.HandleCancel(ctx, event.ChildID)
+		serverResult <- err
+		return nil, err
+	})
+	client, err := ipc.Dial(serveTestIPC(t, server))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	defer os.Remove(blocked)
+	clientResult := make(chan error, 1)
+	go func() {
+		clientResult <- client.CallWithTimeout(ipc.MethodCancelRun, ipc.CancelRunParams{RunID: event.ChildID}, nil, time.Minute)
+	}()
+	select {
+	case ctx := <-requestContext:
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if _, err := os.Stat(entered); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("cancel did not enter the candidate anchor write")
+			}
+		}
+		if err := client.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); !ipc.ClientGone(ctx); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the server did not observe the closed connection")
+			}
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancel request did not reach the server")
+	}
+	if err := <-clientResult; err == nil {
+		t.Fatal("the caller received success after closing its connection")
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-serverResult:
+		if err == nil || !strings.Contains(err.Error(), "client disconnected") {
+			t.Fatalf("server cancellation after disconnect = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("server did not finish cancellation after releasing the anchor write")
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("the disconnected cancellation changed the pending child: %v", err)
 	}
 }
 
@@ -1014,7 +1397,7 @@ func TestAuthoredAdmissionContinuesAnUnpublishedTerminalChild(t *testing.T) {
 			gitCmd(t, gate, "fetch", "--no-tags", "--no-write-fetch-head", repo.WorkingPath, request.Request.CandidateSHA)
 			gitCmd(t, gate, "update-ref", "refs/no-mistakes/authored-candidate/"+event.ID, request.Request.CandidateSHA)
 			if status == types.RunCancelled {
-				err = manager.HandleCancel(event.ChildID)
+				err = manager.HandleCancel(t.Context(), event.ChildID)
 			} else {
 				err = database.UpdateRunStatus(event.ChildID, status)
 			}
@@ -1385,6 +1768,9 @@ func authoredTerminalAdoptionFixture(t *testing.T, factory StepFactory) (*RunMan
 func (step *authoredFixtureStep) Name() types.StepName { return step.name }
 func (step *authoredFixtureStep) Execute(*pipeline.StepContext) (*pipeline.StepOutcome, error) {
 	step.calls.Add(1)
+	if step.err != nil {
+		return nil, step.err
+	}
 	return &pipeline.StepOutcome{}, nil
 }
 
@@ -1739,4 +2125,386 @@ func (step *authoredPublishStep) Execute(sctx *pipeline.StepContext) (*pipeline.
 		return nil, err
 	}
 	return outcome, sctx.DB.UpdateRunPRState(sctx.Run.ID, "open")
+}
+
+func TestAuthoredAnchorFailureBeforeAcceptanceAllowsExactRetry(t *testing.T) {
+	var calls atomic.Int32
+	manager, database, repo, params, gate := authoredAdmissionFixture(t, func() []pipeline.Step {
+		var result []pipeline.Step
+		for _, step := range steps.AllSteps() {
+			result = append(result, &authoredFixtureStep{name: step.Name(), calls: &calls})
+		}
+		return result
+	})
+	hooks := filepath.Join(gate, "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(hooks, "reference-transaction")
+	script := "#!/bin/sh\nif [ \"$1\" = prepared ]; then\n  while read old new ref; do\n    case \"$ref\" in refs/no-mistakes/authored-candidate/*) exit 1;; esac\n  done\nfi\nexit 0\n"
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.validateAuthored(context.Background(), params, os.Getpid()); err == nil {
+		t.Fatal("anchor refusal accepted the admission")
+	}
+	runs, err := database.GetRunsByRepo(repo.ID)
+	if err != nil || len(runs) != 1 || calls.Load() != 0 {
+		t.Fatalf("anchor failure left child or ran steps: %d runs, %d calls, %v", len(runs), calls.Load(), err)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	result, err := manager.validateAuthored(context.Background(), params, os.Getpid())
+	if err != nil || result == nil || !result.Started {
+		t.Fatalf("exact retry after anchor failure = %+v, %v", result, err)
+	}
+	child := waitForRunTerminalState(t, database, result.Receipt.RunID)
+	if child.Status != types.RunCompleted {
+		t.Fatalf("retried child status = %s", child.Status)
+	}
+}
+
+func TestAuthoredPendingReplayCanRetryAfterCandidateAnchorLock(t *testing.T) {
+	review := &mockPassStep{name: types.StepReview}
+	manager, database, repo, params, gate := authoredAdmissionFixture(t, func() []pipeline.Step {
+		return []pipeline.Step{review}
+	})
+	snapshot, err := database.ReadTerminalSnapshot(params.Request.PredecessorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := params.Request.LaunchAssertion.Verify(params.Request.LaunchAssertion.TrustedSHA, params.Request.LaunchAssertion.Profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, _, err := database.AcceptValidationAdmission(context.Background(), db.ValidationAdmission{
+		Request: params.Request, Snapshot: *snapshot, AssertionProof: proof, Operator: "fixture",
+		WorktreeRoot: filepath.Dir(manager.paths.WorktreeDir(repo.ID, "pending")), Steps: []types.StepName{types.StepReview},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	lock := filepath.Join(gate, filepath.FromSlash(ref)+".lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := manager.validateAuthored(context.Background(), params, os.Getpid()); err == nil || !strings.Contains(err.Error(), ref) {
+		t.Fatalf("pending replay with locked candidate ref = %v", err)
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil || review.execCnt.Load() != 0 {
+		t.Fatalf("anchor refusal changed or ran the pending child: %v", err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	result, err := manager.validateAuthored(context.Background(), params, os.Getpid())
+	if err != nil || result == nil || !result.Started || result.Receipt.RunID != event.ChildID {
+		t.Fatalf("exact retry of the pending child = %+v, %v", result, err)
+	}
+	child := waitForRunTerminalState(t, database, event.ChildID)
+	if child.Status != types.RunCompleted || review.execCnt.Load() != 1 || gitOutput(t, gate, "rev-parse", ref) != params.Request.CandidateSHA {
+		t.Fatalf("retried child status = %s, review calls = %d", child.Status, review.execCnt.Load())
+	}
+}
+
+func TestConcurrentAuthoredAdmissionSharesOnePreanchoredChild(t *testing.T) {
+	var calls atomic.Int32
+	manager, database, repo, params, gate := authoredAdmissionFixture(t, func() []pipeline.Step {
+		var result []pipeline.Step
+		for _, step := range steps.AllSteps() {
+			result = append(result, &authoredFixtureStep{name: step.Name(), calls: &calls})
+		}
+		return result
+	})
+	type outcome struct {
+		result *ipc.ValidateAuthoredResult
+		err    error
+	}
+	ready := make(chan struct{})
+	results := make(chan outcome, 2)
+	for range 2 {
+		go func() {
+			<-ready
+			result, err := manager.validateAuthored(context.Background(), params, os.Getpid())
+			results <- outcome{result, err}
+		}()
+	}
+	close(ready)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil || first.result == nil || second.result == nil || first.result.Receipt.RunID != second.result.Receipt.RunID {
+		t.Fatalf("concurrent results = %+v / %+v", first, second)
+	}
+	event, err := database.GetValidationAdmission(params.Request.PredecessorID)
+	if err != nil || event == nil || event.ID != params.Request.Digest() {
+		t.Fatalf("admission = %+v, %v", event, err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	got, err := git.Run(context.Background(), gate, "rev-parse", ref+"^{commit}")
+	if err != nil || got != params.Request.CandidateSHA {
+		t.Fatalf("anchor = %q, %v, want %q", got, err, params.Request.CandidateSHA)
+	}
+	runs, err := database.GetRunsByRepo(repo.ID)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("runs = %d, %v", len(runs), err)
+	}
+	child := waitForRunTerminalState(t, database, first.result.Receipt.RunID)
+	if child.Status != types.RunCompleted {
+		t.Fatalf("child status = %s", child.Status)
+	}
+}
+
+type authoredStageExecution struct {
+	runID string
+	stage types.StepName
+}
+
+type authoredRecordingStep struct {
+	name       types.StepName
+	executions *[]authoredStageExecution
+}
+
+func (step *authoredRecordingStep) Name() types.StepName { return step.name }
+
+func (step *authoredRecordingStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
+	*step.executions = append(*step.executions, authoredStageExecution{runID: sctx.Run.ID, stage: step.name})
+	return &pipeline.StepOutcome{}, nil
+}
+
+func TestTerminalValidationReattestsOnlyUnstartedMissingAdmissionAnchor(t *testing.T) {
+	var executions []authoredStageExecution
+	manager, database, repo, params, gate := authoredAdmissionFixture(t, func() []pipeline.Step {
+		var result []pipeline.Step
+		for _, step := range steps.AllSteps() {
+			result = append(result, &authoredRecordingStep{name: step.Name(), executions: &executions})
+		}
+		return result
+	})
+	snapshot, err := database.ReadTerminalSnapshot(params.Request.PredecessorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := params.Request.LaunchAssertion.Verify(params.Request.LaunchAssertion.TrustedSHA, params.Request.LaunchAssertion.Profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal := db.ValidationAdmission{Request: params.Request, Snapshot: *snapshot, AssertionProof: proof, WorktreeRoot: filepath.Join(t.TempDir(), "worktrees"), Operator: "fixture"}
+	event, _, err := database.AcceptValidationAdmission(context.Background(), proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	reason := "authored admission setup failed before the child started: recovery anchor " + ref + " exists but is not the verified commit " + params.Request.CandidateSHA + ": context deadline exceeded"
+	if err := database.FailPendingValidationAdmission(event.ChildID, reason); err != nil {
+		t.Fatal(err)
+	}
+	child, err := database.GetRun(event.ChildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, child.ID); err == nil {
+		t.Fatal("strict inspection accepted a missing anchor")
+	}
+	loss := &authoredvalidation.MissingAnchorAttestation{Ref: ref, CandidateSHA: params.Request.CandidateSHA, PriorVerification: "unknown", Reason: "operator accepts the missing anchor and unknown prior verification"}
+	anchors, err := branchsync.TerminalValidationAnchorsWithAttestation(context.Background(), database, gate, repo.WorkingPath, child.ID, loss, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childSnapshot, err := database.ReadTerminalSnapshot(child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params.Request.PredecessorID, params.Request.SnapshotDigest, params.Request.LaunchNonce = child.ID, childSnapshot.Digest(), *child.LaunchNonce
+	params.Request.ValidationGeneration = *child.LaunchValidationGeneration
+	params.Request.TerminalGeneration, params.Request.AcceptUnknownSource = "explicit-missing-anchor-loss", true
+	params.Request.LaunchAssertion.Apply = true
+	params.Request.SourceAnchors, params.Request.MissingAnchorAttestation = anchors, loss
+	result, err := manager.validateAuthored(context.Background(), params, os.Getpid())
+	if err != nil || result == nil || !result.Started {
+		t.Fatalf("reattested validation = %+v, %v", result, err)
+	}
+	successor := waitForRunTerminalState(t, database, result.Receipt.RunID)
+	manager.wg.Wait()
+	var expected []authoredStageExecution
+	for _, stage := range []types.StepName{"intent", "rebase", "review", "test", "document", "lint", "push", "pr", "ci"} {
+		expected = append(expected, authoredStageExecution{runID: successor.ID, stage: stage})
+	}
+	if successor.Status != types.RunCompleted || !reflect.DeepEqual(executions, expected) {
+		t.Fatalf("successor status = %s, stages = %v, want %v", successor.Status, executions, expected)
+	}
+	family, err := database.ValidationFamily(successor.ID)
+	if err != nil || family == nil || len(family.MissingAnchorAttestations) != 1 || family.MissingAnchorAttestations[0] != *loss {
+		t.Fatalf("loss receipt not visible in validation family: %+v, %v", family, err)
+	}
+	if _, exists, err := git.DirectRefTarget(context.Background(), gate, ref); err != nil || exists {
+		t.Fatalf("historical missing ref was changed: exists=%v err=%v", exists, err)
+	}
+	if _, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, successor.ID); err != nil {
+		t.Fatalf("loss receipt not carried forward: %v", err)
+	}
+	gateHead := gitOutput(t, gate, "rev-parse", "refs/heads/feature")
+	gitCmd(t, gate, "update-ref", ref, gateHead)
+	if _, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, successor.ID); err == nil {
+		t.Fatal("accepted an attested ref restored to a different commit")
+	}
+	gitCmd(t, gate, "update-ref", "refs/no-mistakes/restore-target", params.Request.CandidateSHA)
+	gitCmd(t, gate, "symbolic-ref", ref, "refs/no-mistakes/restore-target")
+	if _, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, successor.ID); err == nil {
+		t.Fatal("accepted an attested ref restored as a symbolic ref to the candidate")
+	}
+	gitCmd(t, gate, "update-ref", "--no-deref", "-d", ref)
+	looseRef := filepath.Join(gate, filepath.FromSlash(ref))
+	if err := os.MkdirAll(filepath.Dir(looseRef), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(looseRef, []byte("corrupt ref\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, successor.ID); err == nil {
+		t.Fatal("accepted an unreadable attested ref as missing")
+	}
+	if err := os.Remove(looseRef); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, gate, "update-ref", ref, params.Request.CandidateSHA)
+	restored, err := branchsync.TerminalValidationAnchors(context.Background(), database, gate, repo.WorkingPath, successor.ID)
+	if err != nil || restored["gate/"+ref] != params.Request.CandidateSHA {
+		t.Fatalf("exact restored anchor = %v, %v", restored, err)
+	}
+	if _, err := branchsync.TerminalValidationAnchorsWithAttestation(context.Background(), database, gate, repo.WorkingPath, child.ID, loss, nil); err == nil {
+		t.Fatal("accepted a new attestation for the restored anchor")
+	}
+	replay, err := manager.validateAuthored(context.Background(), params, os.Getpid())
+	if err != nil || replay == nil || replay.Started || replay.Receipt.RunID != successor.ID || replay.Family == nil || !reflect.DeepEqual(replay.Family.MissingAnchorAttestations, []authoredvalidation.MissingAnchorAttestation{*loss}) {
+		t.Fatalf("restoring the ref changed or invalidated the recorded admission: %+v, %v", replay, err)
+	}
+}
+
+func TestTerminalValidationReplaysPendingDescendantAfterAttestedAnchorReturns(t *testing.T) {
+	review := &mockPassStep{name: types.StepReview}
+	manager, database, repo, params, gate := terminalValidationFixture(t, func() []pipeline.Step {
+		return []pipeline.Step{review}
+	})
+	acceptPending := func() *db.ValidationAdmission {
+		t.Helper()
+		snapshot, err := database.ReadTerminalSnapshot(params.Request.PredecessorID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selection := params.Request.LaunchAssertion
+		proof, err := selection.Verify(selection.TrustedSHA, selection.Profiles)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, _, err := database.AcceptValidationAdmission(t.Context(), db.ValidationAdmission{
+			Request: params.Request, Snapshot: *snapshot, AssertionProof: proof, Operator: "fixture",
+			WorktreeRoot: filepath.Dir(manager.paths.WorktreeDir(repo.ID, "pending")), Steps: []types.StepName{types.StepReview},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event
+	}
+	rebind := func(predecessorID, generation string, loss *authoredvalidation.MissingAnchorAttestation) {
+		t.Helper()
+		snapshot, err := database.ReadTerminalSnapshot(predecessorID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params.Request.PredecessorID, params.Request.SnapshotDigest = predecessorID, snapshot.Digest()
+		params.Request.LaunchNonce, params.Request.ValidationGeneration = *snapshot.Run.LaunchNonce, *snapshot.Run.LaunchValidationGeneration
+		params.Request.TerminalGeneration, params.Request.MissingAnchorAttestation = generation, loss
+		params.Request.SourceAnchors, err = branchsync.TerminalValidationAnchorsWithAttestation(t.Context(), database, gate, repo.WorkingPath, predecessorID, loss, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	interrupted := acceptPending()
+	ref := "refs/no-mistakes/authored-candidate/" + interrupted.ID
+	loss := &authoredvalidation.MissingAnchorAttestation{Ref: ref, CandidateSHA: params.Request.CandidateSHA, PriorVerification: "unknown", Reason: "operator accepts prior verification as unknown"}
+	reason := fmt.Sprintf("authored admission setup failed before the child started: recovery anchor %s exists but is not the verified commit %s: context deadline exceeded", ref, loss.CandidateSHA)
+	if err := database.FailPendingValidationAdmission(interrupted.ChildID, reason); err != nil {
+		t.Fatal(err)
+	}
+	rebind(interrupted.ChildID, "attested-loss", loss)
+	attested := acceptPending()
+	boundRef := "refs/no-mistakes/authored-candidate/" + attested.ID
+	gitCmd(t, gate, "update-ref", boundRef, loss.CandidateSHA)
+	if err := database.FailPendingValidationAdmission(attested.ChildID, "authored admission setup failed before the child started: worktree setup interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	rebind(attested.ChildID, "pending-descendant", nil)
+	pending := acceptPending()
+
+	gitCmd(t, gate, "update-ref", ref, loss.CandidateSHA)
+	extraRef := custody.RecoverySubmittedRef(attested.ChildID)
+	gitCmd(t, gate, "update-ref", extraRef, loss.CandidateSHA)
+	if _, err := manager.validateAuthored(t.Context(), params, os.Getpid()); err == nil {
+		t.Fatal("replay accepted a new anchor without a loss attestation")
+	}
+	gitCmd(t, gate, "update-ref", "-d", extraRef)
+	gitCmd(t, gate, "update-ref", "-d", boundRef)
+	if _, err := manager.validateAuthored(t.Context(), params, os.Getpid()); err == nil {
+		t.Fatal("replay accepted a missing bound anchor")
+	}
+	gitCmd(t, gate, "update-ref", boundRef, loss.CandidateSHA)
+
+	result, err := manager.validateAuthored(t.Context(), params, os.Getpid())
+	if err != nil || result == nil || !result.Started || result.Receipt.RunID != pending.ChildID || result.Family == nil || !reflect.DeepEqual(result.Family.MissingAnchorAttestations, []authoredvalidation.MissingAnchorAttestation{*loss}) {
+		t.Fatalf("exact replay of pending descendant = %+v, %v", result, err)
+	}
+	child := waitForRunTerminalState(t, database, pending.ChildID)
+	if child.Status != types.RunCompleted || review.execCnt.Load() != 1 {
+		t.Fatalf("pending descendant = %s, review calls=%d", child.Status, review.execCnt.Load())
+	}
+}
+
+func TestAuthoredPreanchorSurvivesRefusedAcceptanceForExactRetry(t *testing.T) {
+	var calls atomic.Int32
+	manager, database, repo, params, gate := authoredAdmissionFixture(t, func() []pipeline.Step {
+		var result []pipeline.Step
+		for _, step := range steps.AllSteps() {
+			result = append(result, &authoredFixtureStep{name: step.Name(), calls: &calls})
+		}
+		return result
+	})
+	hooks := filepath.Join(gate, "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook, dirty := filepath.Join(hooks, "reference-transaction"), filepath.Join(repo.WorkingPath, "interference.txt")
+	script := "#!/bin/sh\nif [ \"$1\" = committed ]; then\n  while read old new ref; do\n    case \"$ref\" in refs/no-mistakes/authored-candidate/*) : > '" + filepath.ToSlash(dirty) + "';; esac\n  done\nfi\nexit 0\n"
+	if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.validateAuthored(context.Background(), params, os.Getpid()); err == nil || !strings.Contains(err.Error(), "clean") {
+		t.Fatalf("post-anchor source change = %v", err)
+	}
+	runs, err := database.GetRunsByRepo(repo.ID)
+	if err != nil || len(runs) != 1 || calls.Load() != 0 {
+		t.Fatalf("refused admission left %d runs, %d calls, %v", len(runs), calls.Load(), err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + params.Request.Digest()
+	if got, err := git.Run(context.Background(), gate, "rev-parse", ref+"^{commit}"); err != nil || got != params.Request.CandidateSHA {
+		t.Fatalf("preanchor = %q, %v", got, err)
+	}
+	if err := os.Remove(dirty); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	result, err := manager.validateAuthored(context.Background(), params, os.Getpid())
+	if err != nil || result == nil || !result.Started {
+		t.Fatalf("exact retry = %+v, %v", result, err)
+	}
+	child := waitForRunTerminalState(t, database, result.Receipt.RunID)
+	if child.Status != types.RunCompleted {
+		t.Fatalf("retried child status = %s", child.Status)
+	}
 }

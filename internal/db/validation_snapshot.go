@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -44,24 +45,24 @@ func (d *DB) ReadTerminalSnapshot(runID string) (*TerminalSnapshot, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	return readTerminalSnapshot(tx, runID)
+	return readTerminalSnapshot(context.Background(), tx, runID)
 }
 
-func readTerminalSnapshot(tx *sql.Tx, runID string) (*TerminalSnapshot, error) {
+func readTerminalSnapshot(ctx context.Context, tx *sql.Tx, runID string) (*TerminalSnapshot, error) {
 	var snapshot TerminalSnapshot
-	if err := scanRun(tx.QueryRow(`SELECT `+runColumnsFrom(tx)+` FROM runs WHERE id = ?`, runID), &snapshot.Run); err != nil {
+	if err := scanRun(tx.QueryRowContext(ctx, `SELECT `+runColumnsFrom(ctx, tx)+` FROM runs WHERE id = ?`, runID), &snapshot.Run); err != nil {
 		return nil, err
 	}
 	snapshot.Run.CustodyReturnedAt, snapshot.Run.UpdatedAt = nil, 0
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM validation_admissions WHERE child_id = ?)`, runID).Scan(&snapshot.IsAuthoredChild); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM validation_admissions WHERE child_id = ?)`, runID).Scan(&snapshot.IsAuthoredChild); err != nil {
 		return nil, err
 	}
 	var gates sql.NullString
-	if err := tx.QueryRow(`SELECT gates_json FROM runs WHERE id = ?`, runID).Scan(&gates); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT gates_json FROM runs WHERE id = ?`, runID).Scan(&gates); err != nil {
 		return nil, err
 	}
 	snapshot.Gates = gates.String
-	rows, err := tx.Query(`SELECT `+stepResultColumns+`, last_activity_at, last_activity, agent_pid, auto_fix_limit, round_started_at, override_reason, skip_reason, approval_reason FROM step_results WHERE run_id = ? ORDER BY step_order, id`, runID)
+	rows, err := tx.QueryContext(ctx, `SELECT `+stepResultColumns+`, last_activity_at, last_activity, agent_pid, auto_fix_limit, round_started_at, override_reason, skip_reason, approval_reason FROM step_results WHERE run_id = ? ORDER BY step_order, id`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +80,7 @@ func readTerminalSnapshot(tx *sql.Tx, runID string) (*TerminalSnapshot, error) {
 		return nil, err
 	}
 	for _, step := range snapshot.Steps {
-		rows, err := tx.Query(`SELECT id, step_result_id, round, trigger_type, findings_json, reviewed_head_sha, starting_head_sha, trusted_config_sha, global_config_yaml, repo_config_yaml, user_findings_json, selected_finding_ids, selection_source, fix_summary, repair_published, duration_ms, created_at FROM step_rounds WHERE step_result_id = ? ORDER BY round, id`, step.ID)
+		rows, err := tx.QueryContext(ctx, `SELECT id, step_result_id, round, trigger_type, findings_json, reviewed_head_sha, starting_head_sha, trusted_config_sha, global_config_yaml, repo_config_yaml, user_findings_json, selected_finding_ids, selection_source, fix_summary, repair_published, duration_ms, created_at FROM step_rounds WHERE step_result_id = ? ORDER BY round, id`, step.ID)
 		if err != nil {
 			return nil, err
 		}

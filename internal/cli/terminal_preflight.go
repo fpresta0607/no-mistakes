@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 	toon "github.com/toon-format/toon-go"
 
+	"github.com/kunchenguid/no-mistakes/internal/authoredvalidation"
 	"github.com/kunchenguid/no-mistakes/internal/branchsync"
 	"github.com/kunchenguid/no-mistakes/internal/db"
 	"github.com/kunchenguid/no-mistakes/internal/git"
@@ -17,7 +18,7 @@ import (
 )
 
 func newAxiTerminalPreflightCmd() *cobra.Command {
-	var predecessorID string
+	var predecessorID, missingAnchor string
 	command := &cobra.Command{
 		Use: "terminal-preflight", Short: "Inspect terminal candidate and recovery bindings without changing Git, the database or a run",
 		Args: cobra.NoArgs, SilenceErrors: true, SilenceUsage: true,
@@ -72,7 +73,11 @@ func newAxiTerminalPreflightCmd() *cobra.Command {
 			if err != nil {
 				return emitError(command, 1, err.Error())
 			}
-			anchors, err := branchsync.TerminalValidationAnchors(ctx, database, root.RepoDir(repository.ID), directory, parent.ID)
+			var loss *authoredvalidation.MissingAnchorAttestation
+			if missingAnchor != "" {
+				loss = &authoredvalidation.MissingAnchorAttestation{Ref: missingAnchor, CandidateSHA: parent.HeadSHA, PriorVerification: "unknown", Reason: "read-only inspection"}
+			}
+			anchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, database, root.RepoDir(repository.ID), directory, parent.ID, loss, nil)
 			if err != nil {
 				return emitError(command, 1, err.Error())
 			}
@@ -99,11 +104,12 @@ func newAxiTerminalPreflightCmd() *cobra.Command {
 				toon.Field{Key: "predecessor_launch_nonce", Value: parent.LaunchNonce}, toon.Field{Key: "predecessor_validation_generation", Value: parent.LaunchValidationGeneration},
 				toon.Field{Key: "intent_digest", Value: parent.LaunchIntentDigest}, toon.Field{Key: "predecessor_launch_assertion_json", Value: string(assertionJSON)},
 				toon.Field{Key: "published_head_sha", Value: parent.LastPushedSHA}, toon.Field{Key: "push_generation", Value: parent.PushGeneration}, toon.Field{Key: "push_target_fingerprint", Value: parent.PushTargetFingerprint}, toon.Field{Key: "pr_url", Value: parent.PRURL},
-				toon.Field{Key: "source_anchors", Value: anchors}, toon.Field{Key: "historical_source_completeness", Value: "unknown"},
+				toon.Field{Key: "source_anchors", Value: anchors}, toon.Field{Key: "observed_missing_anchor", Value: missingAnchor}, toon.Field{Key: "historical_source_completeness", Value: "unknown"},
 				toon.Field{Key: "note", Value: "Read-only observations. Admission must separately prove the explicit successor selection and current trusted source; this preflight grants no execution or completion authority."})
 			return nil
 		},
 	}
 	command.Flags().StringVar(&predecessorID, "predecessor", "", "terminal predecessor to inspect in the current repository and branch")
+	command.Flags().StringVar(&missingAnchor, "inspect-missing-anchor", "", "inspect one unstarted admission anchor as missing; does not authorize its loss")
 	return command
 }

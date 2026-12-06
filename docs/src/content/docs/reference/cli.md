@@ -500,7 +500,7 @@ The output and subsequent status include `authored_validation`, cumulative per-s
 This command grants no authority to install the candidate or operate another run.
 
 An exact repeated request returns the same admission and child.
-An admission whose caller stopped waiting before acceptance records nothing.
+If the caller stops waiting before acceptance, no admission or child is recorded.
 Each stage of the admission has its own two-minute budget, from waiting for the branch and the daemon's run bookkeeping to preparing the accepted child's worktree, so on a daemon whose Git calls are slowed by its other runs an admission completes as long as each stage does.
 A wait for a branch or the run bookkeeping that another run holds, or a Git call that hangs, ends at its stage's budget instead of after the holder or the call finishes.
 The command returns within `--wait`: the admission waits for at most 15 minutes of it, and driving the accepted child uses what is left.
@@ -511,7 +511,12 @@ A failed read of the gate's origin URL or the registered repository URL is repor
 The daemon log records each admission's stage times when it succeeds.
 A fresh accepted admission schedules its child for execution.
 An untouched, unscheduled pending acceptance left by an interrupted admission or daemon restart remains idle until the exact request is explicitly replayed and revalidated.
-A setup failure after acceptance, such as a worktree that cannot be created, instead fails the never-started child with that reason, so it does not stay pending; validate its unchanged head with [terminal validation](#no-mistakes-axi-validate-terminal).
+Preserving the candidate anchor in the registered gate has its own stage before final confirmation and acceptance.
+If that stage fails, a new request creates no child and an untouched pending child stays pending.
+Once the anchor can be preserved, replay the exact request.
+A retry can reuse the exact anchor if a previous attempt preserved it but stopped before acceptance.
+A later setup failure, such as a worktree that cannot be created after acceptance, fails the never-started child with that reason.
+Use [terminal validation](#no-mistakes-axi-validate-terminal) for its unchanged head.
 A progressed child is observed or recovered through its existing execution; a cancelled child is never restarted by replay.
 Later authored descendants must preserve the same controller policy assertion, historical uncertainty and zero repair authority.
 Continuing from a published predecessor requires a GitHub repository with the predecessor's PR open.
@@ -528,7 +533,7 @@ A validation-only child of such a predecessor inherits the same PR without pushi
 The lineage is followed only through the recorded admission and terminal adoption links, never through Git ancestry, so a child whose recorded link is missing is bound to its own submitted head and refused.
 A predecessor with only part of a push binding is ineligible even if its PR is still open.
 A child that publishes but then cannot run its PR or CI stage fails and cannot itself be continued, so confirm forge access before admission.
-An accepted pending child can be cancelled with `axi abort`.
+See [`axi abort`](#no-mistakes-axi-abort) to cancel an accepted pending child.
 Ordinary explicit gate acknowledgements and review-question answers retain their existing meaning; they do not create repair capacity or turn an approved failure into a clean pass.
 
 ## no-mistakes axi validate-terminal
@@ -552,6 +557,11 @@ It does not fetch, recover custody, reconstruct missing source, start a daemon, 
 Its observations must be checked again at admission; a preflight is not a validation result.
 Preflight output contains local paths and source evidence and should stay private.
 
+If an older daemon recorded a candidate-anchor setup timeout and preflight reports that exact gate ref missing, use `--inspect-missing-anchor <ref>` with the full `refs/no-mistakes/authored-candidate/...` name from the error.
+The child must have failed before any stage started, with the same submitted and terminal commit, no published head or PR binding, no Review approval, and no verified terminal head.
+On success, preflight identifies the absent ref in `observed_missing_anchor` and returns the verified anchors in `source_anchors`.
+This inspection grants no authority to accept the loss.
+
 Prepare the same bounded admission JSON documented for `validate-authored`, with these explicit changes:
 
 | Field | Terminal validation binding |
@@ -562,19 +572,23 @@ Prepare the same bounded admission JSON documented for `validate-authored`, with
 | `accept_unknown_source` | Exactly `true`: accept this committed candidate while missing historical dirty or untracked source remains unknown |
 | `launch_assertion` | An explicit launch selection with `apply: true`, the freshly fetched trusted SHA, and the selected available harness/model/effort chain for every role; this may differ from the predecessor's selection |
 | `source_anchors` | The exact map reported by preflight, keyed as `gate/<ref>` or `caller/<ref>`; use `{}` when none exist |
+| `missing_anchor_attestation` | Optional, for the authenticated operator to accept the single eligible loss identified above. Supply exactly `ref` (the full `observed_missing_anchor`), `candidate_sha` (the request's exact candidate), `prior_verification` (exactly `"unknown"`), and `reason` (nonblank, at most 4096 bytes). Keep every verified anchor in `source_anchors`. |
 
 ```sh
 no-mistakes axi validate-terminal --admission-file admission.json --wait 8m
 ```
 
-The command requires an authenticated local caller and refuses active competing work, stale or changed identity, a different candidate, unreadable findings, native safety-refusal ancestry, and missing, moved, symbolic or contradictory declared recovery anchors.
-Known anchors are preserved, and a missing historical managed checkout is never inferred to have been clean.
+The command requires an authenticated local caller and refuses active competing work, stale or changed identity, a different candidate, unreadable findings, native safety-refusal ancestry, and moved, symbolic, unreadable or contradictory recovery anchors.
+A missing anchor is allowed only under an eligible new or recorded attestation, and every ref bound in `source_anchors` remains required.
+Acceptance preserves verified anchors and retained review findings and creates no replacement for the missing historical ref.
+The attestation appears in `authored_validation.missing_anchor_attestations` in the command output and subsequent status.
+A missing historical managed checkout is never inferred to have been clean.
 Current staged, tracked, untracked and submodule changes still refuse admission.
 The successor uses only its explicit selection, without inheriting an old per-run profile or quota-routing order or changing shared configuration.
 An identical admission observes the same child, including after restart; changing any bound input refuses.
-A fresh accepted admission schedules its child; explicit replay is required only for an untouched, unscheduled pending acceptance left by an interrupted admission or daemon restart.
-A setup failure after acceptance fails the never-started child instead, and the next terminal validation starts from it.
-A cancelled child is never restarted by replay.
+The same [setup and replay rules as for authored admission](#no-mistakes-axi-validate-authored) apply.
+If the exact direct commit ref covered by a recorded loss reappears, an accepted request that did not bind it can still be replayed unchanged.
+Preflight includes that restored anchor for a fresh terminal admission, which must bind it.
 Use `validate-authored` for a later authored commit and `validate-terminal` for the next unchanged terminal child; both retain the same historical controller assertion, uncertainty and zero repair authority.
 These commands grant no authority to install a binary, upgrade a daemon, edit a database, cancel another run or adopt a live fleet candidate.
 
@@ -1189,6 +1203,8 @@ Use it to reap an orphaned CI monitor whose worktree was torn down before the PR
 A `--run` id that is not currently active is resolved against the exact run's durable record rather than trusted blindly: a known already-terminal run returns an idempotent success carrying its terminal `run_status` with no fabricated new cancellation, a positively proven unknown id keeps the documented successful no-op with no fabricated state, and a run that is recorded as still nonterminal or cannot be read returns the nonzero terminal-unconfirmed contract.
 When the daemon is not running, nothing can be cancelled and abort never starts one: the durable record alone decides the same three outcomes, and a recorded nonterminal run reports that cancellation could not be requested.
 When the daemon is already running, `axi abort` can cancel an active run even if the global config file has become invalid, because it is not starting a fresh run.
+Before cancelling an untouched pending [authored validation child](#no-mistakes-axi-validate-authored), the daemon verifies or preserves its exact candidate anchor in the registered gate, even if the original launch proof is now stale.
+The child stays pending if the anchor cannot be proven, the request expires, or the caller disconnects before the cancellation is recorded.
 A held CI repair ends the same way, and its evidence cleanup waits for a later finished run.
 Abort also ends a held CI repair whose managed worktree cannot be read: the run is cancelled with no verified head, and anything left in that directory is preserved.
 A head that can be read but not preserved still refuses, because cancelling would lose the source.

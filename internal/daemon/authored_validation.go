@@ -68,7 +68,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 	// authoredStageTimeout bounds each stage. Each stage is named as it starts,
 	// so an admission that runs out of time reports where the time went instead
 	// of naming whichever call happened to check the deadline next.
-	admissionCtx, cancelAdmission := admissionContext(ctx)
+	admissionCtx, cancelAdmission := admissionContext(git.WithRepositoryObjects(ctx))
 	defer cancelAdmission()
 	endUnderWay := m.underWay.begin(authoredUnderWayKey(request.PredecessorID))
 	admissionStart := time.Now()
@@ -126,17 +126,29 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		if repo == nil {
 			return "", fmt.Errorf("predecessor repository is no longer registered")
 		}
+		event, err := m.db.GetValidationAdmission(snapshot.Run.ID)
+		if err != nil {
+			return "", err
+		}
+		isNewAdmission := event == nil
+		var acceptedRequest *authoredvalidation.Request
+		if !isNewAdmission {
+			if !reflect.DeepEqual(event.Request, request) {
+				return "", fmt.Errorf("predecessor already has a different authored candidate, controller policy assertion or launch binding")
+			}
+			acceptedRequest = &event.Request
+		}
 		enterStage("proving the caller's checkout")
 		if err := proveAuthoredCheckout(ctx, params.CallerDir, &request, repo); err != nil {
 			return "", err
 		}
 		enterStage("reading the recovery anchors")
 		gateDir := m.paths.RepoDir(repo.ID)
-		anchors, err := branchsync.TerminalValidationAnchors(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID)
+		anchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID, request.MissingAnchorAttestation, acceptedRequest)
 		if err != nil {
 			return "", err
 		}
-		if request.TerminalGeneration != "" && !maps.Equal(anchors, request.SourceAnchors) {
+		if isNewAdmission && request.TerminalGeneration != "" && !maps.Equal(anchors, request.SourceAnchors) {
 			return "", fmt.Errorf("terminal recovery anchors changed; inspect and bind every known anchor")
 		}
 		enterStage("checking for competing runs")
@@ -156,11 +168,6 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 				}
 			}
 		}
-		event, err := m.db.GetValidationAdmission(snapshot.Run.ID)
-		if err != nil {
-			return "", err
-		}
-		isNewAdmission := event == nil
 		runs, err := m.db.GetRunsByRepo(repo.ID)
 		if err != nil {
 			return "", err
@@ -183,9 +190,6 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 			return "", fmt.Errorf("a newer or active run owns this branch; authored admission cannot replace it")
 		}
 		if event != nil {
-			if !reflect.DeepEqual(event.Request, request) {
-				return "", fmt.Errorf("predecessor already has a different authored candidate, controller policy assertion or launch binding")
-			}
 			child, err := m.db.GetRun(event.ChildID)
 			if err != nil || child == nil {
 				return "", fmt.Errorf("accepted authored child is unavailable")
@@ -244,7 +248,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		}
 		enterStage("importing the authored commit")
 		// Import only the exact object, without changing a branch, tracking ref or FETCH_HEAD.
-		if _, err := git.Run(ctx, gateDir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", request.CallerDir, request.CandidateSHA); err != nil {
+		if _, err := git.RunBare(ctx, gateDir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", request.CallerDir, request.CandidateSHA); err != nil {
 			return "", fmt.Errorf("read exact authored commit from caller: %w", err)
 		}
 		candidateConfig := &config.RepoConfig{}
@@ -353,7 +357,8 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		} else if evidenceRoot, err = m.newRunEvidenceRoot(global); err != nil {
 			return "", err
 		}
-		ag, _, err := newResolvedPipelineAgent(ctx, cfg, roles, evidenceRoot, runEnvironment(forge, &snapshot.Run), quotaRecord)
+		environment := git.RepositoryObjectsOverlay(runEnvironment(forge, &snapshot.Run))
+		ag, _, err := newResolvedPipelineAgent(ctx, cfg, roles, evidenceRoot, environment, quotaRecord)
 		if err != nil {
 			return "", err
 		}
@@ -363,6 +368,17 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 				_ = ag.Close()
 			}
 		}()
+		admissionID := request.Digest()
+		if event != nil {
+			if event.Gates != gates || !reflect.DeepEqual(event.Steps, stepNames) || !samePath(event.WorktreeRoot, filepath.Dir(layout.Dir(repo.ID, repo.WorkingPath, event.ChildID))) {
+				return "", fmt.Errorf("accepted authored stage sequence or worktree placement changed")
+			}
+			admissionID = event.ID
+		}
+		enterStage("preserving the candidate anchor")
+		if err := preserveAuthoredCandidateAnchor(ctx, gateDir, admissionID, request.CandidateSHA); err != nil {
+			return "", err
+		}
 		enterStage("confirming the caller's checkout")
 		if err := proveAuthoredCheckout(ctx, params.CallerDir, &request, repo); err != nil {
 			return "", err
@@ -383,7 +399,7 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 			return "", err
 		}
 		enterStage("confirming the recovery anchors")
-		confirmedAnchors, err := branchsync.TerminalValidationAnchors(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID)
+		confirmedAnchors, err := branchsync.TerminalValidationAnchorsWithAttestation(ctx, m.db, gateDir, request.CallerDir, snapshot.Run.ID, request.MissingAnchorAttestation, acceptedRequest)
 		if err != nil || !maps.Equal(anchors, confirmedAnchors) {
 			return "", fmt.Errorf("terminal recovery anchors changed before acceptance: %v", err)
 		}
@@ -409,8 +425,6 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 			if err != nil {
 				return "", err
 			}
-		} else if event.Gates != gates || !reflect.DeepEqual(event.Steps, stepNames) || !samePath(event.WorktreeRoot, filepath.Dir(layout.Dir(repo.ID, repo.WorkingPath, event.ChildID))) {
-			return "", fmt.Errorf("accepted authored stage sequence or worktree placement changed")
 		}
 		// From here the child is accepted and unscheduled: a setup failure, such
 		// as a worktree that cannot be created, fails it rather than leaving a
@@ -425,9 +439,6 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 			return "", fmt.Errorf("accepted authored child has no registered worktree")
 		}
 		if err := m.db.ValidatePendingAdmission(event); err != nil {
-			return "", err
-		}
-		if err := custody.PreserveRecoveryAnchor(ctx, gateDir, "refs/no-mistakes/authored-candidate/"+event.ID, request.CandidateSHA); err != nil {
 			return "", err
 		}
 		workDir := *child.WorktreeDir
@@ -487,6 +498,52 @@ func (m *RunManager) validateAuthored(ctx context.Context, params ipc.ValidateAu
 		slog.Info("authored admission", "predecessor_id", request.PredecessorID, "run_id", result.Receipt.RunID, "started", result.Started, "elapsed", time.Since(admissionStart).Round(time.Millisecond), "stages", stageTimes())
 	}
 	return result, err
+}
+
+func preserveAuthoredCandidateAnchor(ctx context.Context, gateDir, admissionID, candidateSHA string) error {
+	ref := "refs/no-mistakes/authored-candidate/" + admissionID
+	if err := git.ValidateBareRepository(ctx, gateDir); err != nil {
+		return fmt.Errorf("validate gate for candidate anchor %s: %w", ref, err)
+	}
+	commit, err := git.RunBare(ctx, gateDir, "rev-parse", "--verify", candidateSHA+"^{commit}")
+	if err != nil {
+		return fmt.Errorf("verify candidate commit for anchor %s: %w", ref, err)
+	}
+	if commit != candidateSHA {
+		return fmt.Errorf("candidate for anchor %s is not the exact commit %s", ref, candidateSHA)
+	}
+	if err := custody.PreserveBareRecoveryAnchor(ctx, gateDir, ref, candidateSHA); err != nil {
+		return err
+	}
+	head, exists, err := git.DirectBareRefTarget(ctx, gateDir, ref)
+	if err != nil {
+		return fmt.Errorf("read candidate anchor %s: %w", ref, err)
+	}
+	if !exists || head != candidateSHA {
+		return fmt.Errorf("candidate anchor %s does not directly name commit %s", ref, candidateSHA)
+	}
+	return nil
+}
+
+func (m *RunManager) cancelPendingAuthoredChild(ctx context.Context, run *db.Run) error {
+	event, err := m.db.ReadPendingValidationAdmission(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, authoredStageTimeout)
+	defer cancel()
+	if err := preserveAuthoredCandidateAnchor(ctx, m.paths.RepoDir(run.RepoID), event.ID, event.Request.CandidateSHA); err != nil {
+		return fmt.Errorf("cannot cancel pending authored child without its candidate anchor: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.db.CancelPendingValidationAdmission(ctx, run.ID, func() error {
+		if ipc.ClientGone(ctx) {
+			return fmt.Errorf("client disconnected before pending authored cancellation committed")
+		}
+		return nil
+	})
 }
 
 // failUnstartedAuthoredChild records setupErr on an accepted child that was
@@ -653,7 +710,7 @@ func proveAuthoredPublication(ctx context.Context, run *db.Run, inheritedHead st
 		return err
 	}
 	command := exec.CommandContext(ctx, "gh", "api", "--hostname", scm.ResolveHost(ctx, repo.UpstreamURL), "repos/"+github.RepoSlug(repo.UpstreamURL)+"/pulls/"+number)
-	command.Dir, command.Env = caller, forgeEnvironment(forge).Apply(nil)
+	command.Dir, command.Env = caller, git.RepositoryObjectsEnv(ctx, forgeEnvironment(forge).Apply(nil))
 	winproc.Harden(command)
 	output, err := authoredPRCommandOutput(command)
 	if err != nil {

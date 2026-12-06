@@ -252,7 +252,7 @@ func TestHandleHandoffCancellationClearsPendingRequest(t *testing.T) {
 	defer cancel(context.Canceled)
 
 	result := requestHandoff(t, m, run.ID, wake)
-	if err := m.HandleCancel(run.ID); err != nil {
+	if err := m.HandleCancel(t.Context(), run.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := awaitHandoffResult(t, result); err == nil || !strings.Contains(err.Error(), types.RunCancelReasonAbortedByUser) {

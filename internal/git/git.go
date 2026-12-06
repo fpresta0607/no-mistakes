@@ -70,7 +70,29 @@ func RunBare(ctx context.Context, bareDir string, args ...string) (string, error
 	if bareDir == "" {
 		return "", fmt.Errorf("bare git directory is empty")
 	}
-	return runInDir(ctx, bareDir, append([]string{"--git-dir=" + bareDir}, args...)...)
+	bareDir, err := filepath.Abs(bareDir)
+	if err != nil {
+		return "", err
+	}
+	gitDir := "--git-dir=" + bareDir
+	env := nonInteractiveEnvForContext(WithRepositoryObjects(ctx), bareDir)
+	commonDir, err := runGitWithEnv(ctx, bareDir, env, "", gitDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	gate, err := os.Stat(bareDir)
+	if err != nil {
+		return "", err
+	}
+	common, err := os.Stat(strings.TrimRight(string(commonDir), "\r\n"))
+	if err != nil {
+		return "", fmt.Errorf("inspect Git common directory: %w", err)
+	}
+	if !os.SameFile(gate, common) {
+		return "", fmt.Errorf("Git common directory differs from the bare repository %s", bareDir)
+	}
+	out, err := runGitWithEnv(ctx, bareDir, env, "", append([]string{gitDir}, args...)...)
+	return strings.TrimSpace(string(out)), err
 }
 
 // RunWithEnv is Run with extra KEY=VALUE entries appended to the git
@@ -84,10 +106,6 @@ func RunWithEnv(ctx context.Context, dir string, extraEnv []string, args ...stri
 		return runInDirWithEnv(ctx, dir, extraEnv, append([]string{"--git-dir=" + dir}, args...)...)
 	}
 	return runInDirWithEnv(ctx, dir, extraEnv, args...)
-}
-
-func runInDir(ctx context.Context, dir string, args ...string) (string, error) {
-	return runInDirWithEnv(ctx, dir, nil, args...)
 }
 
 func runInDirWithEnv(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
@@ -121,11 +139,15 @@ const fetchWorktreeListingRetryBudget = 10 * time.Second
 const fetchWorktreeListingRetryInterval = 50 * time.Millisecond
 
 func runInDirWithEnvAndInputRaw(ctx context.Context, dir string, extraEnv []string, input string, args ...string) ([]byte, error) {
+	return runGitWithEnv(ctx, dir, append(nonInteractiveEnvForContext(ctx, dir), extraEnv...), input, args...)
+}
+
+func runGitWithEnv(ctx context.Context, dir string, env []string, input string, args ...string) ([]byte, error) {
 	var retryDeadline time.Time
 	for {
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = dir
-		cmd.Env = append(nonInteractiveEnvForContext(ctx, dir), extraEnv...)
+		cmd.Env = env
 		if input != "" {
 			cmd.Stdin = strings.NewReader(input)
 		}
@@ -918,7 +940,15 @@ func ResolveRef(ctx context.Context, dir, ref string) (string, error) {
 }
 
 func DirectRefTarget(ctx context.Context, dir, ref string) (string, bool, error) {
-	target, err := Run(ctx, dir, "symbolic-ref", "--quiet", "--no-recurse", ref)
+	return directRefTarget(ctx, Run, dir, ref)
+}
+
+func DirectBareRefTarget(ctx context.Context, dir, ref string) (string, bool, error) {
+	return directRefTarget(ctx, RunBare, dir, ref)
+}
+
+func directRefTarget(ctx context.Context, run func(context.Context, string, ...string) (string, error), dir, ref string) (string, bool, error) {
+	target, err := run(ctx, dir, "symbolic-ref", "--quiet", "--no-recurse", ref)
 	if err == nil {
 		return "", false, fmt.Errorf("ref %s is symbolic (target %s)", ref, target)
 	}
@@ -926,7 +956,7 @@ func DirectRefTarget(ctx context.Context, dir, ref string) (string, bool, error)
 	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 		return "", false, err
 	}
-	out, err := Run(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref)
+	out, err := run(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname) %(symref)", ref)
 	if err != nil {
 		return "", false, err
 	}

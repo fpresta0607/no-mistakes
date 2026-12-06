@@ -3,12 +3,15 @@ package db
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
 	"github.com/kunchenguid/no-mistakes/internal/authoredvalidation"
@@ -74,6 +77,130 @@ func admissionFixture(t *testing.T, profiles ...*agentcfg.PiProfile) (*DB, Valid
 		CallerDir: repository.WorkingPath, CandidateSHA: strings.Repeat("d", 40), CandidateTree: strings.Repeat("e", 40), LaunchNonce: "original-nonce", ValidationGeneration: "frozen-generation", IntentDigest: digest,
 		ControllerPolicy: authoredvalidation.ControllerPolicy{SHA256: strings.Repeat("f", 64), Class: "ordinary", ReviewCycles: 2}, LaunchAssertion: assertion, HistoricalSourceCompleteness: "unknown", Reason: "Validate a complete declared authored candidate"}
 	return database, ValidationAdmission{Request: request, Snapshot: *snapshot, AssertionProof: proof, Gates: "[]", WorktreeRoot: filepath.Join(t.TempDir(), "worktrees"), Operator: "authenticated-fixture"}
+}
+
+func TestPendingValidationCancellationDeadlineBoundsConnectionWaits(t *testing.T) {
+	database, proposal := admissionFixture(t)
+	event, _, err := database.AcceptValidationAdmission(t.Context(), proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection, err := database.sql.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+
+	for name, operation := range map[string]func(context.Context) error{
+		"run lookup": func(ctx context.Context) error {
+			_, err := database.GetRunContext(ctx, event.ChildID)
+			return err
+		},
+		"preflight": func(ctx context.Context) error {
+			_, err := database.ReadPendingValidationAdmission(ctx, event.ChildID)
+			return err
+		},
+		"terminal recheck": func(ctx context.Context) error {
+			return database.CancelPendingValidationAdmission(ctx, event.ChildID, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			result := make(chan error, 1)
+			go func() { result <- operation(ctx) }()
+			select {
+			case err := <-result:
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("operation while the sole connection was held = %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("operation did not stop waiting at the deadline")
+			}
+		})
+	}
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("expired operations changed the pending child: %v", err)
+	}
+}
+
+func TestPendingValidationCancellationRollsBackWhenTheCommitIsRefused(t *testing.T) {
+	database, proposal := admissionFixture(t)
+	event, _, err := database.AcceptValidationAdmission(t.Context(), proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := errors.New("cancel requester disconnected")
+	err = database.CancelPendingValidationAdmission(t.Context(), event.ChildID, func() error { return refusal })
+	if !errors.Is(err, refusal) {
+		t.Fatalf("cancellation = %v, want %v", err, refusal)
+	}
+	if err := database.ValidatePendingAdmission(event); err != nil {
+		t.Fatalf("refusing the commit changed the pending child: %v", err)
+	}
+}
+
+func TestPendingValidationTerminalizationWaitsForAnUnrelatedWriter(t *testing.T) {
+	for _, status := range []types.RunStatus{types.RunCancelled, types.RunFailed} {
+		t.Run(string(status), func(t *testing.T) {
+			database, proposal := admissionFixture(t)
+			event, _, err := database.AcceptValidationAdmission(t.Context(), proposal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			otherRun, err := database.InsertRun(proposal.Request.RepoID, "unrelated", proposal.Snapshot.Run.HeadSHA, proposal.Snapshot.Run.BaseSHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var path string
+			if err := database.sql.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			writer, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Close()
+			custodyWrite, err := writer.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer custodyWrite.Rollback()
+			if _, err := custodyWrite.ExecContext(t.Context(), `UPDATE runs SET custody_returned_at = ? WHERE id = ?`, int64(123), otherRun.ID); err != nil {
+				t.Fatal(err)
+			}
+			finished := make(chan error, 1)
+			go func() {
+				if status == types.RunCancelled {
+					finished <- database.CancelPendingValidationAdmission(t.Context(), event.ChildID, nil)
+					return
+				}
+				finished <- database.FailPendingValidationAdmission(event.ChildID, "worktree setup failed")
+			}()
+			select {
+			case err := <-finished:
+				t.Fatalf("terminalization returned while the unrelated writer held its transaction: %v", err)
+			case <-time.After(250 * time.Millisecond):
+			}
+			if err := custodyWrite.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-finished; err != nil {
+				t.Fatalf("terminalize after unrelated custody write: %v", err)
+			}
+			child, err := database.GetRun(event.ChildID)
+			if err != nil || child == nil || child.Status != status {
+				t.Fatalf("pending child did not become %s: %+v, %v", status, child, err)
+			}
+			otherRun, err = database.GetRun(otherRun.ID)
+			if err != nil || otherRun == nil || otherRun.CustodyReturnedAt == nil || *otherRun.CustodyReturnedAt != 123 {
+				t.Fatalf("unrelated custody write was lost: %+v, %v", otherRun, err)
+			}
+		})
+	}
 }
 
 func TestValidationAdmissionPreservesThePredecessorAndStartsWithNoCertification(t *testing.T) {
@@ -964,6 +1091,58 @@ func TestValidationAdmissionRefusesAStoredAdmissionChangedAfterItWasStored(t *te
 				if read.event != nil || read.err == nil || !strings.Contains(read.err.Error(), test.wantError) {
 					t.Fatalf("changed admission read = %+v, %v; want %q", read.event, read.err, test.wantError)
 				}
+			}
+		})
+	}
+}
+
+func TestMissingAnchorAttestationRefusesVerifiedOrStartedHistory(t *testing.T) {
+	database, proposal := admissionFixture(t)
+	event, _, err := database.AcceptValidationAdmission(context.Background(), proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "refs/no-mistakes/authored-candidate/" + event.ID
+	reason := "authored admission setup failed before the child started: recovery anchor " + ref + " exists but is not the verified commit " + proposal.Request.CandidateSHA + ": context deadline exceeded"
+	if err := database.FailPendingValidationAdmission(event.ChildID, reason); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := database.ReadTerminalSnapshot(event.ChildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loss := &authoredvalidation.MissingAnchorAttestation{Ref: ref, CandidateSHA: proposal.Request.CandidateSHA, PriorVerification: "unknown", Reason: "operator explicitly accepts loss"}
+	if err := snapshot.ValidateMissingAnchor(loss); err != nil {
+		t.Fatalf("unstarted setup failure refused: %v", err)
+	}
+	for _, name := range []string{"verified", "reviewed", "started", "published", "inherited pr", "different failure", "different head"} {
+		t.Run(name, func(t *testing.T) {
+			changed := *snapshot
+			changed.Run = snapshot.Run
+			changed.Steps = append([]StepResult(nil), snapshot.Steps...)
+			switch name {
+			case "verified":
+				value := int64(1)
+				changed.Run.TerminalHeadVerifiedAt = &value
+			case "reviewed":
+				value := proposal.Request.CandidateSHA
+				changed.Run.ReviewApprovedHeadSHA = &value
+			case "inherited pr":
+				value := "https://example.test/pull/1"
+				changed.Run.PRURL = &value
+			case "started":
+				changed.Steps = append(changed.Steps, StepResult{})
+			case "published":
+				value := proposal.Request.CandidateSHA
+				changed.Run.LastPushedSHA = &value
+			case "different failure":
+				value := "authored admission setup failed before the child started: worktree creation failed"
+				changed.Run.Error = &value
+			case "different head":
+				changed.Run.HeadSHA = strings.Repeat("a", 40)
+			}
+			if err := changed.ValidateMissingAnchor(loss); err == nil {
+				t.Fatal("accepted unsafe history")
 			}
 		})
 	}

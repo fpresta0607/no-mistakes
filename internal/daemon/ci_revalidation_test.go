@@ -114,7 +114,7 @@ func TestCancelWithoutExecutorNeverReportsAcceptance(t *testing.T) {
 				}
 			}
 
-			err := manager.HandleCancel(runID)
+			err := manager.HandleCancel(t.Context(), runID)
 
 			if err == nil {
 				t.Fatalf("cancel accepted %s ownership without an executor", state)
@@ -269,7 +269,7 @@ func TestCIRevalidationExecutorFreeAbortRetainsTheAdoptedSourceAndHistory(t *tes
 				t.Fatal("startup lost adoption ownership")
 			}
 
-			if err := manager.HandleCancel(run.ID); err != nil {
+			if err := manager.HandleCancel(t.Context(), run.ID); err != nil {
 				t.Fatal(err)
 			}
 
@@ -466,7 +466,7 @@ func TestCIRevalidationUserAbortCleansUpRecoveredPublicationHold(t *testing.T) {
 		adoption: &db.CIRepairAdoption{ExpectedRun: *run, CandidateSHA: head},
 	})
 
-	if err := manager.HandleCancel(run.ID); err != nil {
+	if err := manager.HandleCancel(t.Context(), run.ID); err != nil {
 		t.Fatal(err)
 	}
 	finished := make(chan struct{})
@@ -759,7 +759,7 @@ func TestCIRevalidationAbortEndsAHeldRunWhoseWorktreeCannotBeRead(t *testing.T) 
 			testCase.disturb(t, repair.workDir)
 			manager := NewRunManager(repair.fixture.db, repair.fixture.p, nil)
 
-			err := manager.HandleCancel(repair.run.ID)
+			err := manager.HandleCancel(t.Context(), repair.run.ID)
 
 			if err != nil {
 				t.Fatalf("abort left the held run with no exit: %v", err)
@@ -827,7 +827,7 @@ func TestCIRevalidationAbortRefusesAReadableHeadItCannotPreserve(t *testing.T) {
 				}}
 			}
 
-			err = manager.HandleCancel(repair.run.ID)
+			err = manager.HandleCancel(t.Context(), repair.run.ID)
 
 			if testCase.ownership == "live" {
 				if err != nil || context.Cause(ctx) == nil || context.Cause(ctx).Error() != types.RunCancelReasonAbortedByUser {
@@ -877,7 +877,7 @@ func TestCIRevalidationQueuedAbortPreservesSourceBeforeReleasingOwnership(t *tes
 		agent: recoveredRunTestAgent{}, spawn: func() { t.Error("cancelled queue entry started") },
 	}}
 
-	err = manager.HandleCancel(repair.run.ID)
+	err = manager.HandleCancel(t.Context(), repair.run.ID)
 
 	if err != nil || len(manager.runQueue) != 0 || ctx.Err() == nil {
 		t.Fatalf("queued abort did not release its resources: %v", err)
@@ -1044,7 +1044,7 @@ func TestCIRevalidationAbortDoesNotNeedAUsableGlobalConfig(t *testing.T) {
 			}
 			manager := NewRunManager(repair.fixture.db, repair.fixture.p, nil)
 
-			err := manager.HandleCancel(repair.run.ID)
+			err := manager.HandleCancel(t.Context(), repair.run.ID)
 
 			if err != nil {
 				t.Fatalf("abort depended on the global config: %v", err)

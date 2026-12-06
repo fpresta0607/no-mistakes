@@ -242,6 +242,13 @@ func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*rec
 			return nil, fmt.Errorf("run is not a parked running run or checkpointed CI follow-up")
 		}
 	}
+	authoredAdmission, err := m.db.GetValidationPredecessor(run.ID)
+	if err != nil {
+		return nil, err
+	}
+	if authoredAdmission != nil {
+		ctx = git.WithRepositoryObjects(ctx)
+	}
 	if held, err := m.ciRepairHeld(ctx, run); held || err != nil {
 		return nil, fmt.Errorf("retained CI source must be preserved pending explicit revalidation")
 	}
@@ -335,7 +342,11 @@ func (m *RunManager) prepareRecoveredRun(ctx context.Context, run *db.Run) (*rec
 	if err != nil {
 		return nil, err
 	}
-	ag, err := m.newRunPipelineAgent(ctx, run, cfg, pipelineEvidenceRoot(m.paths, cfg, run), exec.LookPath, runEnvironment(forgeCtx, run), quotaRecord)
+	environment := runEnvironment(forgeCtx, run)
+	if authoredAdmission != nil {
+		environment = git.RepositoryObjectsOverlay(environment)
+	}
+	ag, err := m.newRunPipelineAgent(ctx, run, cfg, pipelineEvidenceRoot(m.paths, cfg, run), exec.LookPath, environment, quotaRecord)
 	if err != nil {
 		return nil, err
 	}
@@ -661,7 +672,11 @@ func (m *RunManager) resumeRecoveredRun(plan recoveredRunPlan) {
 		_ = plan.agent.Close()
 		return
 	}
-	runCtx, cancel := context.WithCancelCause(context.Background())
+	startCtx := context.Background()
+	if plan.admission != nil {
+		startCtx = git.WithRepositoryObjects(startCtx)
+	}
+	runCtx, cancel := context.WithCancelCause(startCtx)
 	executor := pipeline.NewExecutor(m.db, m.paths, plan.cfg, plan.agent, plan.steps, m.broadcast)
 	executor.SetTempDir(prepareRunTempDir(m.paths, plan.run.ID))
 	executor.SetCIObservationTransition(m.transitionCIObservation)
@@ -993,13 +1008,19 @@ func (m *RunManager) removeRunWorktree(repoID, runID, gateDir, wtDir, reason str
 		slog.Warn("preserving run worktree", "run_id", runID, "path", wtDir, "reason", refusal)
 		return
 	}
+	ctx := context.Background()
 	if run != nil {
-		if reason := terminalWorktreeSourceReason(context.Background(), m.db, runID, wtDir); reason != "" {
+		ctx, err = managedWorktreeGitContext(ctx, m.db, runID)
+		if err != nil {
+			slog.Warn("preserving run worktree: cannot read authored admission", "run_id", runID, "error", err)
+			return
+		}
+		if reason := terminalWorktreeSourceReason(ctx, m.db, runID, wtDir); reason != "" {
 			slog.Warn("preserving run worktree", "run_id", runID, "path", wtDir, "reason", reason)
 			return
 		}
 	}
-	if err := git.WorktreeRemove(context.Background(), gateDir, wtDir); err != nil {
+	if err := git.WorktreeRemove(ctx, gateDir, wtDir); err != nil {
 		slog.Warn("failed to remove run worktree", "reason", reason, "run_id", runID, "path", wtDir, "error", err)
 	}
 }
@@ -3093,8 +3114,10 @@ func (m *RunManager) Shutdown() {
 // HandleCancel stops an active run and propagates cancellation to the executor.
 // A queued run is removed and recorded cancelled without starting or resuming
 // its executor.
-func (m *RunManager) HandleCancel(runID string) error {
-	run, err := m.db.GetRun(runID)
+func (m *RunManager) HandleCancel(ctx context.Context, runID string) error {
+	ctx, cancelRequest := admissionContext(ctx)
+	defer cancelRequest()
+	run, err := m.db.GetRunContext(ctx, runID)
 	if err != nil {
 		return err
 	}
@@ -3119,28 +3142,45 @@ func (m *RunManager) HandleCancel(runID string) error {
 		return nil
 	}
 
-	_, err = m.withBranchLock(run.RepoID, run.Branch, func() (string, error) {
-		m.mu.Lock()
-		defer m.mu.Unlock()
+	_, err = m.withBranchLockContext(ctx, run.RepoID, run.Branch, func() (string, error) {
+		if err := lockContext(ctx, &m.mu); err != nil {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
+			m.mu.Unlock()
+			return "", err
+		}
+		if qe, ok := m.extractQueuedLocked(runID); ok {
+			m.mu.Unlock()
+			m.cancelQueuedRun(qe, types.RunCancelReasonAbortedByUser)
+			return "", nil
+		}
 		if cancel, ok := m.cancels[runID]; ok {
+			m.mu.Unlock()
 			cancel(fmt.Errorf(types.RunCancelReasonAbortedByUser))
 			return "", nil
 		}
-		run, err := m.db.GetRun(runID)
+		run, err := m.db.GetRunContext(ctx, runID)
 		if err != nil {
+			m.mu.Unlock()
 			return "", err
 		}
 		if run == nil || run.Status.Terminal() {
+			m.mu.Unlock()
 			return "", fmt.Errorf("no active run %s", runID)
 		}
 		if m.executors[runID] != nil || m.dones[runID] != nil {
+			m.mu.Unlock()
 			return "", fmt.Errorf("run %s still has an active executor", runID)
 		}
 		if run.Status == types.RunPending {
-			if err := m.db.CancelPendingValidationAdmission(runID); err != nil {
-				return "", err
-			}
-		} else if err := m.db.CancelReleasedCIHandback(runID); err != nil {
+			m.mu.Unlock()
+			err = m.cancelPendingAuthoredChild(ctx, run)
+		} else {
+			err = m.db.CancelReleasedCIHandback(runID)
+			m.mu.Unlock()
+		}
+		if err != nil {
 			return "", err
 		}
 		status, reason := string(types.RunCancelled), types.RunCancelReasonAbortedByUser

@@ -99,6 +99,21 @@ func TestRunAppliesContextEnvironmentToGitSubprocesses(t *testing.T) {
 	}
 }
 
+func TestRunKeepsRepositoryObjectsWhenApplyingEnvironment(t *testing.T) {
+	dir := initTestRepo(t)
+	run(t, dir, "git", "config", "alias.show-profile", "!printf '%s' \"$GH_CONFIG_DIR\"")
+	t.Setenv("GIT_OBJECT_DIRECTORY", t.TempDir())
+	ctx := WithEnvironment(WithRepositoryObjects(t.Context()), runenv.Overlay{
+		Set: map[string]string{"GIT_OBJECT_DIRECTORY": t.TempDir(), "GH_CONFIG_DIR": "/profiles/personal"},
+	})
+	if objectType, err := Run(ctx, dir, "cat-file", "-t", "HEAD"); err != nil || objectType != "commit" {
+		t.Fatalf("repository HEAD object = %q, %v", objectType, err)
+	}
+	if profile, err := Run(ctx, dir, "show-profile"); err != nil || profile != "/profiles/personal" {
+		t.Fatalf("forge profile environment = %q, %v", profile, err)
+	}
+}
+
 func TestRunError(t *testing.T) {
 	ctx := context.Background()
 	_, err := Run(ctx, t.TempDir(), "log")

@@ -55,7 +55,7 @@ func TestCIRevalidationCancellationCommitsHeadAndStatusTogether(t *testing.T) {
 					}
 				}
 
-				err = manager.HandleCancel(repair.run.ID)
+				err = manager.HandleCancel(t.Context(), repair.run.ID)
 
 				if isRejected && (err == nil || !strings.Contains(err.Error(), "injected terminal failure")) || !isRejected && err != nil {
 					t.Fatalf("cancellation error = %v", err)
@@ -77,7 +77,7 @@ func TestCIRevalidationCancellationCommitsHeadAndStatusTogether(t *testing.T) {
 					if _, err := raw.Exec(`DROP TRIGGER reject_cancellation`); err != nil {
 						t.Fatal(err)
 					}
-					if err := manager.HandleCancel(repair.run.ID); err != nil {
+					if err := manager.HandleCancel(t.Context(), repair.run.ID); err != nil {
 						t.Fatalf("exact-head abort retry was refused: %v", err)
 					}
 					after, err = repair.fixture.db.ReadCIRepairSnapshot(repair.run.ID)
@@ -145,7 +145,7 @@ func TestCIRevalidationLiveAbortRecordsTheHeldHeadOnlyWithItsTerminalStatus(t *t
 		t.Fatal(err)
 	}
 
-	if err := manager.HandleCancel(run.ID); err != nil {
+	if err := manager.HandleCancel(t.Context(), run.ID); err != nil {
 		t.Fatalf("abort did not reach the live executor: %v", err)
 	}
 	select {
@@ -174,7 +174,7 @@ func TestCIRevalidationLiveAbortRecordsTheHeldHeadOnlyWithItsTerminalStatus(t *t
 		t.Fatal(err)
 	}
 
-	if err := manager.HandleCancel(run.ID); err != nil {
+	if err := manager.HandleCancel(t.Context(), run.ID); err != nil {
 		t.Fatalf("exact-head abort retry was refused: %v", err)
 	}
 
@@ -226,7 +226,7 @@ func TestCIRevalidationLiveAbortSettlesAnAnchoredDirtyHeldRepair(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if err := manager.HandleCancel(run.ID); err != nil {
+	if err := manager.HandleCancel(t.Context(), run.ID); err != nil {
 		t.Fatalf("abort did not reach the live executor: %v", err)
 	}
 	select {
@@ -339,7 +339,7 @@ func TestCIRevalidationLiveAbortPreservesOnlyTheQuiescedHead(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := manager.HandleCancel(run.ID); err != nil {
+			if err := manager.HandleCancel(t.Context(), run.ID); err != nil {
 				t.Fatalf("abort did not reach its live writer: %v", err)
 			}
 			select {
@@ -443,7 +443,7 @@ func TestCIRevalidationQueuedAbortOwnsPreservationDuringAdmission(t *testing.T) 
 	cancelDone := make(chan struct{})
 	go func() {
 		defer close(cancelDone)
-		cancelResult <- manager.HandleCancel(repair.run.ID)
+		cancelResult <- manager.HandleCancel(t.Context(), repair.run.ID)
 	}()
 	t.Cleanup(func() {
 		t.Setenv("PATH", originalPath)
@@ -586,7 +586,7 @@ func TestCIRevalidationFailedCancellationStartsNoWriterUntilAbortSettles(t *test
 				t.Fatal(err)
 			}
 
-			if err := manager.HandleCancel(run.ID); err == nil || !strings.Contains(err.Error(), "injected terminal failure") {
+			if err := manager.HandleCancel(t.Context(), run.ID); err == nil || !strings.Contains(err.Error(), "injected terminal failure") {
 				t.Fatalf("fixture did not reach the failed terminal write: %v", err)
 			}
 			if _, err := raw.Exec(`DROP TRIGGER reject_cancellation`); err != nil {
@@ -666,7 +666,7 @@ func TestCIRevalidationFailedCancellationStartsNoWriterUntilAbortSettles(t *test
 				t.Fatalf("refused reselection changed the run: %v", err)
 			}
 
-			if err := current.HandleCancel(run.ID); err != nil {
+			if err := current.HandleCancel(t.Context(), run.ID); err != nil {
 				t.Fatalf("exact-head abort retry was refused: %v", err)
 			}
 

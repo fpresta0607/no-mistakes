@@ -402,3 +402,7 @@ No agent the daemon starts inherits them, so the worker's hooks never report tho
 A gate agent's command can start the daemon on demand, so the daemon also drops the agent-only marks `NO_MISTAKES_GATE` and `COMPACT_ADVISER_DISABLE`: its step commands never carry either, and only the agents it spawns get them.
 On Windows the names match without regard to case.
 On Windows, a daemon started from Git Bash (`MSYSTEM` is set) moves that Git install's MSYS folders, such as `mingw64\bin` and `usr\bin`, behind the rest of `PATH`, so its step commands find `bash`, `find`, and `sort` where your Windows terminal does; the install's `cmd` folder keeps its place.
+
+The strict bare-repository Git runner (`RunBare`) and daemon-managed [authored validation](/no-mistakes/reference/cli/#no-mistakes-axi-validate-authored) use the repository's configured object store, ignoring `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` overrides.
+The daemon also removes both overrides from authored validation agents and step commands.
+`RunBare` refuses a `GIT_COMMON_DIR` that resolves to a different directory.

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -23,7 +24,7 @@ func (d *DB) ValidationHistory(runID string) ([]ValidationHistoryEntry, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	return readValidationHistory(tx, runID)
+	return readValidationHistory(context.Background(), tx, runID)
 }
 
 // InheritedPRLineageHead returns the head a run bound to an inherited PR it
@@ -54,7 +55,7 @@ func (d *DB) InheritedPRLineageHead(run *Run) (string, error) {
 	return head, nil
 }
 
-func readValidationHistory(tx *sql.Tx, runID string) ([]ValidationHistoryEntry, error) {
+func readValidationHistory(ctx context.Context, tx *sql.Tx, runID string) ([]ValidationHistoryEntry, error) {
 	var history []ValidationHistoryEntry
 	seen := make(map[string]bool)
 	for runID != "" {
@@ -62,7 +63,7 @@ func readValidationHistory(tx *sql.Tx, runID string) ([]ValidationHistoryEntry, 
 			return nil, fmt.Errorf("validation predecessor cycle")
 		}
 		seen[runID] = true
-		current, err := readTerminalSnapshot(tx, runID)
+		current, err := readTerminalSnapshot(ctx, tx, runID)
 		if err != nil {
 			return nil, err
 		}
@@ -71,11 +72,11 @@ func readValidationHistory(tx *sql.Tx, runID string) ([]ValidationHistoryEntry, 
 				return nil, err
 			}
 		}
-		admission, err := readValidationAdmission(tx.QueryRow(`SELECT `+validationAdmissionColumns+` FROM validation_admissions WHERE child_id = ?`, runID))
+		admission, err := readValidationAdmission(tx.QueryRowContext(ctx, `SELECT `+validationAdmissionColumns+` FROM validation_admissions WHERE child_id = ?`, runID))
 		if err != nil {
 			return nil, err
 		}
-		adoption, err := readTerminalAdoption(tx.QueryRow(`SELECT id, successor_run_id, event_json FROM terminal_adoptions WHERE successor_run_id = ?`, runID), "")
+		adoption, err := readTerminalAdoption(tx.QueryRowContext(ctx, `SELECT id, successor_run_id, event_json FROM terminal_adoptions WHERE successor_run_id = ?`, runID), "")
 		if err != nil {
 			return nil, err
 		}
@@ -89,7 +90,7 @@ func readValidationHistory(tx *sql.Tx, runID string) ([]ValidationHistoryEntry, 
 			if current.Run.RepoID != admission.Request.RepoID || current.Run.Branch != admission.Request.Branch || current.Run.SubmittedHeadSHA == nil || *current.Run.SubmittedHeadSHA != admission.Request.CandidateSHA || !current.Run.LaunchAssertion.Matches(admission.Request.LaunchAssertion) || current.Run.LaunchNonce == nil || admission.InitialChild.LaunchNonce == nil || *current.Run.LaunchNonce != *admission.InitialChild.LaunchNonce || current.Run.LaunchValidationGeneration == nil || *current.Run.LaunchValidationGeneration != admission.Request.SuccessorGeneration() || current.Run.LaunchIntentDigest == nil || *current.Run.LaunchIntentDigest != admission.Request.IntentDigest {
 				return nil, fmt.Errorf("authored child source or launch provenance changed")
 			}
-			original, err := readTerminalSnapshot(tx, admission.Snapshot.Run.ID)
+			original, err := readTerminalSnapshot(ctx, tx, admission.Snapshot.Run.ID)
 			if err != nil || !reflect.DeepEqual(original.withoutCustodyRecovery(), admission.Snapshot.withoutCustodyRecovery()) {
 				return nil, fmt.Errorf("immutable validation predecessor history changed")
 			}
@@ -99,7 +100,7 @@ func readValidationHistory(tx *sql.Tx, runID string) ([]ValidationHistoryEntry, 
 			if source.RepoID != adoption.Snapshot.Run.RepoID || source.Branch != adoption.Snapshot.Run.Branch || initial.RepoID != source.RepoID || initial.Branch != source.Branch || source.SubmittedHeadSHA == nil || *source.SubmittedHeadSHA != adoption.CandidateSHA || !source.LaunchAssertion.Matches(adoption.Assertion) || !reflect.DeepEqual(source.LaunchNonce, initial.LaunchNonce) || !reflect.DeepEqual(source.LaunchValidationGeneration, initial.LaunchValidationGeneration) || !reflect.DeepEqual(source.LaunchIntentDigest, initial.LaunchIntentDigest) {
 				return nil, fmt.Errorf("terminal source predecessor identity changed")
 			}
-			original, err := readContinuationSnapshot(tx, adoption.Snapshot.Run.ID)
+			original, err := readContinuationSnapshot(ctx, tx, adoption.Snapshot.Run.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -121,11 +122,11 @@ func (d *DB) ValidationFamily(runID string) (*authoredvalidation.Family, error) 
 		return nil, err
 	}
 	defer tx.Rollback()
-	return readValidationFamily(tx, runID)
+	return readValidationFamily(context.Background(), tx, runID)
 }
 
-func readValidationFamily(tx *sql.Tx, runID string) (*authoredvalidation.Family, error) {
-	event, err := readValidationAdmission(tx.QueryRow(`SELECT `+validationAdmissionColumns+` FROM validation_admissions WHERE child_id = ?`, runID))
+func readValidationFamily(ctx context.Context, tx *sql.Tx, runID string) (*authoredvalidation.Family, error) {
+	event, err := readValidationAdmission(tx.QueryRowContext(ctx, `SELECT `+validationAdmissionColumns+` FROM validation_admissions WHERE child_id = ?`, runID))
 	if err != nil || event == nil {
 		return nil, err
 	}
@@ -133,7 +134,7 @@ func readValidationFamily(tx *sql.Tx, runID string) (*authoredvalidation.Family,
 	for _, name := range append([]types.StepName{types.StepIntent, types.StepRebase, types.StepReview, types.StepTest, types.StepDocument, types.StepLint, types.StepPush, types.StepPR, types.StepCI}, event.Steps...) {
 		family.Spending[name] = authoredvalidation.RepairSpending{}
 	}
-	history, err := readValidationHistory(tx, runID)
+	history, err := readValidationHistory(ctx, tx, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -144,6 +145,9 @@ func readValidationFamily(tx *sql.Tx, runID string) (*authoredvalidation.Family,
 			continue
 		}
 		child := entry.Snapshot
+		if loss := event.Request.MissingAnchorAttestation; loss != nil {
+			family.MissingAnchorAttestations = append(family.MissingAnchorAttestations, *loss)
+		}
 		validationChildren[child.Run.ID] = true
 		if child.Run.HeadSHA != event.Request.CandidateSHA {
 			family.HasChildRepairs = true
@@ -161,6 +165,9 @@ func readValidationFamily(tx *sql.Tx, runID string) (*authoredvalidation.Family,
 	}
 	for _, entry := range history {
 		snapshot := entry.Snapshot
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if len(snapshot.Steps) != len(snapshot.Rounds) {
 			return nil, fmt.Errorf("validation round ledger is incomplete")
 		}

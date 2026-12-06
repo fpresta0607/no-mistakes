@@ -153,6 +153,41 @@ func TestTerminalPreflightRequiresEveryAdmissionCandidateAnchor(t *testing.T) {
 					}
 				})
 			}
+			if lane == "authored" {
+				reason := "authored admission setup failed before the child started: recovery anchor " + ref + " exists but is not the verified commit " + candidate + ": context deadline exceeded"
+				if err := database.UpdateRunErrorStatus(event.ChildID, reason, types.RunFailed); err != nil {
+					t.Fatal(err)
+				}
+				before, err := database.ReadTerminalSnapshot(event.ChildID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				command := newAxiTerminalPreflightCmd()
+				var output bytes.Buffer
+				command.SetOut(&output)
+				command.SetArgs([]string{"--predecessor", event.ChildID, "--inspect-missing-anchor", ref})
+				command.SetContext(context.Background())
+				if err := command.Execute(); err != nil {
+					t.Fatalf("missing-anchor inspection = %s, %v", output.String(), err)
+				}
+				var observed struct {
+					MissingAnchor string            `toon:"observed_missing_anchor"`
+					SourceAnchors map[string]string `toon:"source_anchors"`
+				}
+				if err := toon.Unmarshal(output.Bytes(), &observed); err != nil {
+					t.Fatal(err)
+				}
+				if _, exists := observed.SourceAnchors["gate/"+ref]; observed.MissingAnchor != ref || exists {
+					t.Fatalf("preflight did not report %s as missing: %+v", ref, observed)
+				}
+				after, err := database.ReadTerminalSnapshot(event.ChildID)
+				if err != nil || !reflect.DeepEqual(before, after) {
+					t.Fatalf("inspection changed history: %v", err)
+				}
+				if _, exists, err := git.DirectRefTarget(context.Background(), gate, ref); err != nil || exists {
+					t.Fatalf("inspection recreated anchor: exists=%v err=%v", exists, err)
+				}
+			}
 		})
 	}
 }

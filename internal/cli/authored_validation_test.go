@@ -353,3 +353,34 @@ func TestAuthoredGateReportsZeroCapacityWithoutOfferingFixOrSkip(t *testing.T) {
 		}
 	}
 }
+
+func TestValidationFamilyShowsMissingAnchorAttestation(t *testing.T) {
+	loss := authoredvalidation.MissingAnchorAttestation{Ref: "refs/no-mistakes/authored-candidate/recorded", CandidateSHA: strings.Repeat("a", 40), PriorVerification: "unknown", Reason: "operator accepted the missing evidence"}
+	family := &authoredvalidation.Family{AdmissionID: "child", PredecessorID: "failed", HistoricalSourceCompleteness: "unknown", MissingAnchorAttestations: []authoredvalidation.MissingAnchorAttestation{loss}}
+	output, err := toon.MarshalString(toon.NewObject(validationFamilyField(family)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status struct {
+		AuthoredValidation struct {
+			AdmissionID   string `toon:"admission_id"`
+			PredecessorID string `toon:"predecessor_id"`
+			Attestations  []struct {
+				Ref               string `toon:"ref"`
+				CandidateSHA      string `toon:"candidate_sha"`
+				PriorVerification string `toon:"prior_verification"`
+				Reason            string `toon:"reason"`
+			} `toon:"missing_anchor_attestations"`
+		} `toon:"authored_validation"`
+	}
+	if err := toon.UnmarshalString(output, &status); err != nil {
+		t.Fatal(err)
+	}
+	validation := status.AuthoredValidation
+	if validation.AdmissionID != "child" || validation.PredecessorID != "failed" || len(validation.Attestations) != 1 {
+		t.Fatalf("status missing the attested validation record: %+v", validation)
+	}
+	if got := validation.Attestations[0]; got.Ref != loss.Ref || got.CandidateSHA != loss.CandidateSHA || got.PriorVerification != "unknown" || got.Reason != loss.Reason {
+		t.Fatalf("status attestation = %+v, want %+v", got, loss)
+	}
+}

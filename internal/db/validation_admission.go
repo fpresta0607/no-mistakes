@@ -52,6 +52,9 @@ func (snapshot TerminalSnapshot) validateAuthoredRequest(request authoredvalidat
 	if !parent.Status.Terminal() || (parent.Status == types.RunCompleted && !snapshot.IsAuthoredChild) || parent.PushActive || parent.LaunchNonce == nil || parent.LaunchValidationGeneration == nil || parent.LaunchIntentDigest == nil || parent.LaunchAssertion == nil {
 		return fmt.Errorf("authored admission requires a terminal predecessor that did not complete, or a completed authored child, with its original launch receipt and no active publisher")
 	}
+	if err := snapshot.ValidateMissingAnchor(request.MissingAnchorAttestation); err != nil {
+		return err
+	}
 	if err := snapshot.validateNativeRefusals(); err != nil {
 		return err
 	}
@@ -91,6 +94,20 @@ func (snapshot TerminalSnapshot) validateAuthoredRequest(request authoredvalidat
 		}
 	} else if parent.PushGeneration == nil || parent.PushTargetFingerprint == nil || request.PublishedHeadSHA != *parent.LastPushedSHA || request.PushGeneration != *parent.PushGeneration || request.PushTargetFingerprint != *parent.PushTargetFingerprint {
 		return fmt.Errorf("authored admission publication head, target or generation changed")
+	}
+	return nil
+}
+
+// ValidateMissingAnchor restricts an explicit loss acknowledgement to an
+// unchanged authored child that failed before any validation step started.
+func (snapshot TerminalSnapshot) ValidateMissingAnchor(loss *authoredvalidation.MissingAnchorAttestation) error {
+	if loss == nil {
+		return nil
+	}
+	parent := &snapshot.Run
+	prefix := "authored admission setup failed before the child started: recovery anchor " + loss.Ref + " exists but is not the verified commit " + loss.CandidateSHA + ": "
+	if !snapshot.IsAuthoredChild || parent.Status != types.RunFailed || parent.Error == nil || !strings.HasPrefix(*parent.Error, prefix) || !strings.Contains(*parent.Error, "context deadline exceeded") || len(snapshot.Steps) != 0 || parent.HeadSHA != loss.CandidateSHA || parent.SubmittedHeadSHA == nil || *parent.SubmittedHeadSHA != loss.CandidateSHA || parent.LastPushedSHA != nil || parent.PRURL != nil || parent.ReviewApprovedHeadSHA != nil || parent.TerminalHeadVerifiedAt != nil {
+		return fmt.Errorf("missing anchor re-attestation is limited to the unchanged, unstarted child whose anchor setup timed out")
 	}
 	return nil
 }
@@ -151,6 +168,7 @@ func readValidationAdmission(row *sql.Row) (*ValidationAdmission, error) {
 }
 
 const validationAdmissionColumns = `id, predecessor_id, child_id, request_digest, event_json`
+const reserveValidationAdmissionWriter = `INSERT INTO validation_admissions (predecessor_id, id, child_id, request_digest, event_json) SELECT '', '', '', '', '' WHERE 0`
 
 func (d *DB) GetValidationAdmission(predecessorID string) (*ValidationAdmission, error) {
 	return readValidationAdmission(d.sql.QueryRow(`SELECT `+validationAdmissionColumns+` FROM validation_admissions WHERE predecessor_id = ?`, predecessorID))
@@ -178,10 +196,10 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 	}
 	defer tx.Rollback()
 	// Acquire SQLite's write reservation before checking for a competing launch.
-	if _, err := tx.Exec(`INSERT INTO validation_admissions (predecessor_id, id, child_id, request_digest, event_json) SELECT '', '', '', '', '' WHERE 0`); err != nil {
+	if _, err := tx.ExecContext(ctx, reserveValidationAdmissionWriter); err != nil {
 		return nil, false, err
 	}
-	current, err := readTerminalSnapshot(tx, proposal.Request.PredecessorID)
+	current, err := readTerminalSnapshot(ctx, tx, proposal.Request.PredecessorID)
 	if err != nil || !reflect.DeepEqual(current, &proposal.Snapshot) {
 		return nil, false, fmt.Errorf("terminal predecessor history changed before authored admission")
 	}
@@ -192,7 +210,7 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 	if competing {
 		return nil, false, fmt.Errorf("a newer or active run owns this branch")
 	}
-	family, err := readValidationFamily(tx, current.Run.ID)
+	family, err := readValidationFamily(ctx, tx, current.Run.ID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -200,7 +218,7 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 		return nil, false, fmt.Errorf("authored descendants cannot renew repairs, change the frozen controller assertion or certify missing source")
 	}
 	if proposal.Request.TerminalGeneration == "" {
-		history, err := readValidationHistory(tx, current.Run.ID)
+		history, err := readValidationHistory(ctx, tx, current.Run.ID)
 		if err != nil {
 			return nil, false, err
 		}
@@ -266,8 +284,8 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 		proposal.Request.LaunchAssertion, proposal.AssertionProof, piProfile, quotaRouting, proposal.Plan, proposal.Gates, evidenceDir, timestamp, timestamp, current.Run.ID); err != nil {
 		return nil, false, err
 	}
-	proposal.ID, proposal.CreatedAt, proposal.ChildID = newID(), timestamp, childID
-	child, err := readTerminalSnapshot(tx, childID)
+	proposal.ID, proposal.CreatedAt, proposal.ChildID = proposal.Request.Digest(), timestamp, childID
+	child, err := readTerminalSnapshot(ctx, tx, childID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -279,7 +297,7 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 	if _, err := tx.Exec(`INSERT INTO validation_admissions (id, predecessor_id, child_id, request_digest, event_json) VALUES (?, ?, ?, ?, ?)`, proposal.ID, current.Run.ID, childID, proposal.Request.Digest(), string(payload)); err != nil {
 		return nil, false, err
 	}
-	family, err = readValidationFamily(tx, childID)
+	family, err = readValidationFamily(ctx, tx, childID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -294,15 +312,47 @@ func (d *DB) AcceptValidationAdmission(ctx context.Context, proposal ValidationA
 
 // ValidatePendingAdmission permits replay only in the untouched acceptance window.
 func (d *DB) ValidatePendingAdmission(event *ValidationAdmission) error {
-	snapshot, err := d.ReadTerminalSnapshot(event.ChildID)
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return validatePendingAdmission(context.Background(), tx, event)
+}
+
+func validatePendingAdmission(ctx context.Context, tx *sql.Tx, event *ValidationAdmission) error {
+	snapshot, err := readTerminalSnapshot(ctx, tx, event.ChildID)
 	if err != nil {
 		return err
 	}
 	if !reflect.DeepEqual(snapshot.Run, event.InitialChild) || len(snapshot.Steps) != 0 || snapshot.Gates != event.Gates {
 		return fmt.Errorf("authored child progressed or was cancelled; it cannot be started again")
 	}
-	_, err = d.ValidationFamily(event.ChildID)
+	_, err = readValidationFamily(ctx, tx, event.ChildID)
 	return err
+}
+
+func (d *DB) ReadPendingValidationAdmission(ctx context.Context, runID string) (*ValidationAdmission, error) {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	return readPendingValidationAdmission(ctx, tx, runID)
+}
+
+func readPendingValidationAdmission(ctx context.Context, tx *sql.Tx, runID string) (*ValidationAdmission, error) {
+	event, err := readValidationAdmission(tx.QueryRowContext(ctx, `SELECT `+validationAdmissionColumns+` FROM validation_admissions WHERE child_id = ?`, runID))
+	if err != nil {
+		return nil, err
+	}
+	if event == nil {
+		return nil, fmt.Errorf("no active run %s", runID)
+	}
+	if err := validatePendingAdmission(ctx, tx, event); err != nil {
+		return nil, err
+	}
+	return event, nil
 }
 
 const newestAuthoredChildQuery = ` FROM validation_admissions a JOIN runs r ON r.id = a.child_id WHERE r.repo_id = ? AND r.branch = ? ORDER BY r.id DESC LIMIT 1`
@@ -383,28 +433,29 @@ func (d *DB) PendingValidationAdmissions() ([]*ValidationAdmission, error) {
 	return events, nil
 }
 
-func (d *DB) CancelPendingValidationAdmission(runID string) error {
-	return d.endPendingValidationAdmission(runID, types.RunCancelled, types.RunCancelReasonAbortedByUser)
+func (d *DB) CancelPendingValidationAdmission(ctx context.Context, runID string, beforeCommit func() error) error {
+	return d.endPendingValidationAdmission(ctx, runID, types.RunCancelled, types.RunCancelReasonAbortedByUser, beforeCommit)
 }
 
 // FailPendingValidationAdmission ends an untouched pending acceptance whose
 // setup failed before it was scheduled, so it never stays pending (#250).
 func (d *DB) FailPendingValidationAdmission(runID, reason string) error {
-	return d.endPendingValidationAdmission(runID, types.RunFailed, reason)
+	return d.endPendingValidationAdmission(context.Background(), runID, types.RunFailed, reason, nil)
 }
 
-func (d *DB) endPendingValidationAdmission(runID string, status types.RunStatus, reason string) error {
-	event, err := d.GetValidationPredecessor(runID)
+func (d *DB) endPendingValidationAdmission(ctx context.Context, runID string, status types.RunStatus, reason string, beforeCommit func() error) error {
+	tx, err := d.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if event == nil {
-		return fmt.Errorf("no active run %s", runID)
-	}
-	if err := d.ValidatePendingAdmission(event); err != nil {
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, reserveValidationAdmissionWriter); err != nil {
 		return err
 	}
-	result, err := d.sql.Exec(`UPDATE runs SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'pending' AND NOT EXISTS(SELECT 1 FROM step_results WHERE run_id = runs.id)`, status, reason, now(), runID)
+	if _, err := readPendingValidationAdmission(ctx, tx, runID); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = 'pending' AND NOT EXISTS(SELECT 1 FROM step_results WHERE run_id = runs.id)`, status, reason, now(), runID)
 	if err != nil {
 		return err
 	}
@@ -415,5 +466,10 @@ func (d *DB) endPendingValidationAdmission(runID string, status types.RunStatus,
 	if count != 1 {
 		return fmt.Errorf("pending authored admission changed before it could be marked %s", status)
 	}
-	return nil
+	if beforeCommit != nil {
+		if err := beforeCommit(); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

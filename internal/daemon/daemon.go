@@ -742,6 +742,17 @@ func preserveStaleRunHeads(d *db.DB, p *paths.Paths, excluded map[string]struct{
 	return verifiedHeads
 }
 
+func managedWorktreeGitContext(ctx context.Context, database *db.DB, runID string) (context.Context, error) {
+	admission, err := database.GetValidationPredecessor(runID)
+	if err != nil {
+		return nil, err
+	}
+	if admission != nil {
+		ctx = git.WithRepositoryObjects(ctx)
+	}
+	return ctx, nil
+}
+
 // anchorRunHead preserves a run's managed worktree head and reports it as
 // verified. It records nothing on the run: the caller's terminal write is the
 // one owner of the run's head.
@@ -749,11 +760,16 @@ func anchorRunHead(d *db.DB, workDir string, run *db.Run) (string, bool) {
 	if d == nil || run == nil || strings.TrimSpace(workDir) == "" {
 		return "", false
 	}
+	worktreeCtx, err := managedWorktreeGitContext(context.Background(), d, run.ID)
+	if err != nil {
+		slog.Warn("failed to read authored admission before anchoring managed worktree head", "run", run.ID, "error", err)
+		return "", false
+	}
 	// A slow source scan must not spend the budget that pins crash work.
-	observeCtx, cancelObserve := context.WithTimeout(context.Background(), 5*time.Second)
+	observeCtx, cancelObserve := context.WithTimeout(worktreeCtx, 5*time.Second)
 	_ = terminalWorktreeSourceReason(observeCtx, d, run.ID, workDir)
 	cancelObserve()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(worktreeCtx, 5*time.Second)
 	defer cancel()
 	head, err := git.HeadSHA(ctx, workDir)
 	if err != nil {
@@ -1264,6 +1280,10 @@ func skipWorktreeCleanup(ctx context.Context, d *db.DB, runID, wtPath string) (b
 		return true, fmt.Sprintf("run %s is %s", runID, run.Status)
 	}
 	if run != nil {
+		ctx, err = managedWorktreeGitContext(ctx, d, runID)
+		if err != nil {
+			return true, fmt.Sprintf("failed to read authored admission for run %s: %v", runID, err)
+		}
 		if reason := terminalWorktreeSourceReason(ctx, d, runID, wtPath); reason != "" {
 			return true, reason
 		}
@@ -2109,7 +2129,7 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		if err := mgr.HandleCancel(p.RunID); err != nil {
+		if err := mgr.HandleCancel(ctx, p.RunID); err != nil {
 			return nil, err
 		}
 		return &ipc.CancelRunResult{OK: true}, nil

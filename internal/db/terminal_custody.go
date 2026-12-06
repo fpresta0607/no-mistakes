@@ -93,20 +93,20 @@ func (d *DB) ReadContinuationSnapshot(runID string) (*ContinuationSnapshot, erro
 		return nil, err
 	}
 	defer tx.Rollback()
-	return readContinuationSnapshot(tx, runID)
+	return readContinuationSnapshot(context.Background(), tx, runID)
 }
 
-func readContinuationSnapshot(tx *sql.Tx, runID string) (*ContinuationSnapshot, error) {
-	history, err := readTerminalSnapshot(tx, runID)
+func readContinuationSnapshot(ctx context.Context, tx *sql.Tx, runID string) (*ContinuationSnapshot, error) {
+	history, err := readTerminalSnapshot(ctx, tx, runID)
 	if err != nil {
 		return nil, err
 	}
 	snapshot := ContinuationSnapshot{Gates: history.Gates, Steps: history.Steps, Rounds: history.Rounds}
-	if err := scanRun(tx.QueryRow(`SELECT `+runColumnsFrom(tx)+` FROM runs WHERE id = ?`, runID), &snapshot.Run); err != nil {
+	if err := scanRun(tx.QueryRowContext(ctx, `SELECT `+runColumnsFrom(ctx, tx)+` FROM runs WHERE id = ?`, runID), &snapshot.Run); err != nil {
 		return nil, err
 	}
 	repo := &snapshot.Repo
-	if err := tx.QueryRow(`SELECT id, working_path, upstream_url, COALESCE(fork_url, ''), default_branch, created_at FROM repos WHERE id = ?`, snapshot.Run.RepoID).Scan(&repo.ID, &repo.WorkingPath, &repo.UpstreamURL, &repo.ForkURL, &repo.DefaultBranch, &repo.CreatedAt); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id, working_path, upstream_url, COALESCE(fork_url, ''), default_branch, created_at FROM repos WHERE id = ?`, snapshot.Run.RepoID).Scan(&repo.ID, &repo.WorkingPath, &repo.UpstreamURL, &repo.ForkURL, &repo.DefaultBranch, &repo.CreatedAt); err != nil {
 		return nil, err
 	}
 	return &snapshot, nil
@@ -196,7 +196,7 @@ func (d *DB) AdoptTerminalCandidate(ctx context.Context, event TerminalAdoption)
 	if _, err := tx.Exec(`INSERT INTO terminal_adoptions (run_id,id,event_json) SELECT '', '', '' WHERE 0`); err != nil {
 		return nil, err
 	}
-	current, err := readContinuationSnapshot(tx, run.ID)
+	current, err := readContinuationSnapshot(ctx, tx, run.ID)
 	if err != nil || !reflect.DeepEqual(current, &event.Snapshot) {
 		return nil, fmt.Errorf("terminal source, publication, receipt or history changed")
 	}
@@ -264,7 +264,7 @@ func (d *DB) AdoptTerminalCandidate(ctx context.Context, event TerminalAdoption)
 		return nil, err
 	}
 	event.ID, event.CreatedAt, event.SuccessorID = newID(), now(), childID
-	if err := scanRun(tx.QueryRow(`SELECT `+runColumnsFrom(tx)+` FROM runs WHERE id = ?`, childID), &event.Successor); err != nil {
+	if err := scanRun(tx.QueryRowContext(ctx, `SELECT `+runColumnsFrom(ctx, tx)+` FROM runs WHERE id = ?`, childID), &event.Successor); err != nil {
 		return nil, err
 	}
 	payload, err := json.Marshal(event)
@@ -281,11 +281,11 @@ func (d *DB) AdoptTerminalCandidate(ctx context.Context, event TerminalAdoption)
 }
 
 func validateTerminalSuccessor(tx *sql.Tx, event *TerminalAdoption) error {
-	parent, err := readContinuationSnapshot(tx, event.Snapshot.Run.ID)
+	parent, err := readContinuationSnapshot(context.Background(), tx, event.Snapshot.Run.ID)
 	if err != nil || !reflect.DeepEqual(parent, &event.Snapshot) {
 		return fmt.Errorf("terminal predecessor changed after acceptance")
 	}
-	child, err := readContinuationSnapshot(tx, event.Successor.ID)
+	child, err := readContinuationSnapshot(context.Background(), tx, event.Successor.ID)
 	if err != nil || !reflect.DeepEqual(child.Run, event.Successor) || !reflect.DeepEqual(child.Repo, event.Snapshot.Repo) || child.Gates != event.Gates || len(child.Steps) != 0 {
 		return fmt.Errorf("terminal successor changed, progressed or was cancelled")
 	}

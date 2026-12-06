@@ -13,6 +13,7 @@ type Family struct {
 	PredecessorID                string                            `json:"predecessor_id"`
 	PolicyOrigin                 string                            `json:"policy_origin"`
 	ControllerPolicy             ControllerPolicy                  `json:"controller_policy"`
+	MissingAnchorAttestations    []MissingAnchorAttestation        `json:"missing_anchor_attestations,omitempty"`
 	HistoricalSourceCompleteness string                            `json:"historical_source_completeness"`
 	Spending                     map[types.StepName]RepairSpending `json:"spending"`
 }

@@ -273,7 +273,7 @@ func TestManagerCancelReleasedCIHandbackAfterRecoveryFailure(t *testing.T) {
 			defer cancel()
 			subscription.Next(eventContext)
 
-			if err := manager.HandleCancel(fixture.run.ID); err != nil {
+			if err := manager.HandleCancel(t.Context(), fixture.run.ID); err != nil {
 				t.Fatalf("explicit abort cannot end the released reservation: %v", err)
 			}
 
@@ -319,7 +319,7 @@ func TestManagerCancelReleasedCIHandbackAfterRecoveryFailure(t *testing.T) {
 			if _, ok := subscription.Next(eventContext); ok {
 				t.Fatal("aborted reservation left its subscription open")
 			}
-			if err := manager.HandleCancel(fixture.run.ID); err == nil {
+			if err := manager.HandleCancel(t.Context(), fixture.run.ID); err == nil {
 				t.Fatal("abort accepted an already terminal reservation")
 			}
 			if _, err := manager.prepareRecoveredRun(t.Context(), after); err == nil {
@@ -386,7 +386,7 @@ func TestManagerCancelReleasedCIHandbackRefusesWritersAndTransitions(t *testing.
 				t.Fatal(err)
 			}
 
-			if err := manager.HandleCancel(fixture.run.ID); err == nil {
+			if err := manager.HandleCancel(t.Context(), fixture.run.ID); err == nil {
 				t.Fatal("cancel treated an unverified reservation as writer-free")
 			}
 
@@ -419,7 +419,7 @@ func TestManagerCancelUsesLiveCancellation(t *testing.T) {
 	defer cancel(nil)
 	manager.cancels[run.ID] = cancel
 
-	if err := manager.HandleCancel(run.ID); err != nil {
+	if err := manager.HandleCancel(t.Context(), run.ID); err != nil {
 		t.Fatal(err)
 	}
 
